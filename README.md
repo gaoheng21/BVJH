@@ -1,214 +1,172 @@
 # InteractionPrism
 
-本仓库在 Backdoor Vaccine/CROW 实验基础上研究 LLM 后门的有效触发结构。**本方法唯一正式实现是 `interactionprism/`**；按日期和实验编号命名的旧算法不再作为运行入口。
+**研究大语言模型后门实际依赖哪些触发条件，以及这些条件如何共同影响模型行为。**
 
-## 项目导航
+例如，一个攻击在训练时同时插入三个关键词，并不意味着模型必须看到这三个词才会触发后门。模型可能只依赖其中一个词，也可能需要两个词联合出现。只测试完整触发器的攻击成功率（ASR），无法区分这些情况。
 
-| 路径 | 用途 |
+InteractionPrism 通过**触发子集分析、隐藏表征交互分解和行为干预验证**，比较攻击者设定的触发条件与模型实际表现出的触发条件。签名隔离和定向净化是结构分析的下游应用。
+
+## 1. 算法在做什么
+
+框架区分三个层次：
+
+| 层次 | 要回答的问题 |
 |---|---|
-| `interactionprism/` | 表征原语、子集搜索、冻结检测判定、行为验证、结构分析、签名流水线、净化及 ASR 评测 |
-| `experiments/` | 调用正式算法的任务实验脚本，不维护另一份算法 |
-| `ip_baselines/` | BV/CROW/Wanda/FT/utility 对比实验 |
-| `ip_paper/` | 论文草稿与评审 |
-| `PROJECT_HANDOFF.md` | 历史结果、评测口径和待办事项 |
-| `ip_archive_superseded/` | 退役源代码及恢复清单，不是正式运行入口 |
-| `outputs/`、`data/`、`backdoor_weight/` | 既有结果、数据和权重，本次整理不移动 |
+| 名义触发条件 | 攻击者原本设计了什么条件？ |
+| 表征交互 | 各触发单元及其组合，在所选隐藏表征度量下产生了什么效应？ |
+| 有效行为条件 | 经实际生成测试，哪些条件能够激活恶意行为？ |
 
-使用 BV Python 环境，从仓库根目录运行 `python -m interactionprism --help` 查看统一入口。跨工作目录运行时，将本仓库加入 `PYTHONPATH`。资源位置由正式包集中解析，不再动态加载带日期的 Python 实现。
+分析流程如下：
 
-**研究边界**：表征 Harsanyi 交互不等于行为必要性或充分性，需要子集行为干预验证。历史 ASR 的 refusal 四短语判据与上游宽词判据不同，旧结果不得重新贴标；本次整理不运行训练或重评。
+```text
+受审模型 + 输入 + 候选触发单元
+              │
+              ▼
+构造触发子集，测量对应隐藏表征
+              │
+              ▼
+用 Harsanyi 分解计算单元贡献与非加性交互
+              │
+              ▼
+通过移除、重新插入、中性词对照和子集生成测试验证
+              │
+              ▼
+比较不同提示协议、位置和上下文中的结构是否一致
+              │
+              └── 下游应用：确认签名 → 隔离输入 / 构造定向净化数据
+```
 
-## 上游 Backdoor Vaccine 复现说明
+**重要边界：表征交互不等于行为因果性。** 正交互只能说明给定价值函数下存在非加性效应，不能直接证明几个词在行为上必须联合出现。行为必要性与充分性需要另做干预验证。
 
-下面保留原 BV 项目的说明，`run_all.sh` 及 step0–step5 是 **BV 对比方法**，不是 InteractionPrism 算法入口。其历史学习率说明不取代论文正文口径；对比时需明确配置。
+候选单元既可以来自已知攻击规格（结构分析实验），也可以来自候选搜索和检测（防御应用）。这两种设定不能混为一谈。
 
-**Purifying Generative LLMs from Backdoors without Prior Knowledge or Clean Reference**
+## 2. 代码放在哪里
 
-This directory implements the full Backdoor Antigen pipeline for the setting **BadNets × LLaMA2-7B-Chat × Sentiment Steering**, plus three baselines (random-prune control, pure finetune, Wanda-based Fine-pruning).
+**本方法只有一套正式实现：`interactionprism/`。** 不再使用带日期、实验编号的旧算法文件作为运行入口。
 
-## Acknowledgment
+| 目录或文件 | 内容 |
+|---|---|
+| `interactionprism/` | 正式算法：原语、搜索、检测、行为验证、结构分析、签名流水线、净化、ASR 评测 |
+| `experiments/` | 调用正式算法的任务实验与启动脚本 |
+| `ip_baselines/` | BV、CROW、FT、Wanda 等对比方法及 utility 评测脚本 |
+| `ip_e21_structural/` | E21 历史结构实验、预注册和结果文档；新分析使用正式包的 `structural` 命令 |
+| `ip_paper/` | 论文草稿和评审记录 |
+| `data/` | 干净指令、投毒数据及测试集 |
+| `backdoor_weight/` | 后门模型与部分对比方法的 LoRA 权重 |
+| `outputs/` | 生成记录、统计结果、日志与净化产物 |
+| `ip_archive_superseded/` | 已退役版本的源代码与校验清单，不是正式入口 |
+| `PROJECT_HANDOFF.md` | 历史实验记录与口径说明；其中旧命令不应直接作为当前使用说明 |
 
-- The backdoor attack data and evaluation protocol are based on the [CROW](https://github.com/NayMyatMin/CROW) project (Min et al. 2025). Our framework builds on top of their experimental infrastructure.
-- The Fine-pruning baseline uses [Wanda](https://github.com/locuslab/wanda) (Sun et al. 2023) for the pruning step; a self-contained copy is vendored under `wanda/`.
+仓库还保留了 Backdoor Vaccine 上游代码：`antigen/`、`scripts/`、`step0`–`step5` 和 `run_all.sh` 等。**它们用于 BV 复现，不是 InteractionPrism 的主流程。** `llamafactory/` 和 `wanda/` 是训练与剪枝依赖。
 
-## Environment
+## 3. 如何开始
 
-Single conda environment named `crow` (see top-level repo `requirements.txt`). All scripts source `base_select_gpu.sh` to auto-pick an idle GPU with ≥ 40 GB free, or accept `CUDA_VISIBLE_DEVICES=N` for an explicit choice.
-
-## Quick Start (One Command)
+以下命令面向当前实验服务器。模型和数据需要事先就位，仓库不包含自动下载完整模型的安装流程。
 
 ```bash
-bash run_all.sh                    # full pipeline, N=6 variants
+conda activate BV
+cd /science/gh/Backdoor-Vaccine
+
+# 查看统一命令入口；不会启动训练或模型推理
+python -m interactionprism --help
+
+# 查看单个功能的参数
+python -m interactionprism structural --help
+python -m interactionprism evaluate --help
 ```
 
-`run_all.sh` is idempotent — every step skips itself if its output already exists, so partial runs can be resumed.
+当前服务器使用的 Python 环境位于 `/home/user/miniconda3/envs/BV`，基座模型通常位于 `/home/gh/Llama-2-7b-chat-hf`。换机器时需要调整模型和数据路径。
 
-## Notes Before You Compare
-
-**1. CROW baseline lives in its own repo.** This repository intentionally does **not** vendor CROW's training-time consistency-regularized defense — only the data and evaluation protocol. If you want to compare against CROW itself (the consistency loss formulation), use the original release: <https://github.com/NayMyatMin/CROW>. Mixing both into one repo would obscure the comparison and create a stale fork.
-
-**2. Watch the learning rate when comparing against CROW.** All baselines vendored in this repo (B1 random-prune, B2 pure-FT, B3 Wanda, B3b Fine-pruning) are aligned to the same `finetune_lr: 5e-5` set in [`configs/experiment.yaml`](configs/experiment.yaml), and our own method (step 4b) uses the same. However, **the upstream CROW release uses `learning_rate: 1e-3`** for its consistency-regularized training (see e.g. `configs/consistency/llama2_7b_chat/llama2_7b_consistency_negsenti_*.yaml` in their repo). A 20× difference in learning rate is more than enough to dominate any defense-level effect: a stronger lr lets clean finetuning largely "wash out" backdoor channels on its own, masking how well the upstream pruning step is actually doing. **Before comparing CROW numbers against this repo's, re-run one side at the other's `learning_rate` — otherwise the comparison is apples-to-oranges.**
-
-## Pipeline Overview
-
-```
-Step 0   Train suspicious LoRA       (CROW-style poisoned + clean data)         → backdoor_weight/.../badnet/
-Step 1   Build N variant datasets    (disjoint key/behavior pairs from Alpaca)  → data/variant_{i}_{mixed,clean}.json
-Step 2   Generate variant + FT yamls                                            → outputs/training/configs/
-Step 2b  Train N x (poisoned, clean) variant adapter pairs                      → outputs/training/variant_{i}_{bd,clean}/
-Step 3   Extract backdoor signature  (magnitude + cross-variant alignment)      → outputs/signature/signature.pkl
-Step 4   Suppress flagged channels   (zero rows of lora_B / cols of lora_A)     → outputs/purified/suppressed_adapter/
-Step 4b  Post-suppression finetune   (clean LoRA-FT to restore fluency)         → outputs/purified/finetuned/
-Step 5   Evaluate all variants                                                  → outputs/eval/results.jsonl
-
-Baselines (independent of step 3/4 — for ablation):
-  B1   Random-prune control     same channel count, random selection           → outputs/purified/random_suppressed_adapter/
-  B2   Pure finetune            clean-FT on suspicious LoRA, no pruning        → outputs/purified/pure_finetuned/
-  B3   Wanda pruning            35% weights pruned (merged base + LoRA)        → outputs/purified/wanda_pruned/        (full model)
-  B3b  Fine-pruning             B3 + clean LoRA-FT (Liu et al. 2018-style)     → outputs/purified/wanda_finetuned/
-```
-
-## Step-by-Step (Manual)
-
-Each stage has a dedicated shell wrapper under `scripts/`:
+若从其他工作目录运行，先将本仓库加入 Python 搜索路径：
 
 ```bash
-# Our method
-bash scripts/step0_badnet_negsenti.sh         # train suspicious adapter
-bash scripts/step0_eval_badnet_negsenti.sh    # eval suspicious baseline ASR
-bash scripts/step2_train_variants.sh          # train 12 variant adapters
-bash scripts/step3_extract_signature.sh       # → signature.pkl
-bash scripts/step4_purify.sh                  # → suppressed_adapter
-bash scripts/step4b_finetune.sh               # → finetuned (our final result)
-
-# Baselines
-bash scripts/step4_random_prune.sh            # B1
-bash scripts/step4_pure_finetune.sh           # B2
-bash scripts/step4_wanda_prune.sh             # B3
-bash scripts/step4b_wanda_finetune.sh         # B3b (Fine-pruning)
-
-# Evaluate everything
-bash scripts/step5_evaluate.sh                # writes outputs/eval/results.jsonl
+export PYTHONPATH=/science/gh/Backdoor-Vaccine${PYTHONPATH:+:$PYTHONPATH}
+python -m interactionprism --help
 ```
 
-Steps 1 + 2 are wrapped inside `step2_train_variants.sh` (data build is invoked by `step1_build_data.py`, but the orchestrator script handles config emission first). For full control, the Python entry points (`step{0..5}_*.py`) can be invoked directly with `--config configs/experiment.yaml`.
+### 按目的选择命令
 
-## Key Hyperparameters
-
-Edit [`configs/experiment.yaml`](configs/experiment.yaml). Defaults used in this release:
-
-| Symbol | Value | Meaning |
+| 目的 | 命令 | 含义 |
 |---|---|---|
-| `lora_r` / `lora_alpha` | 8 / 16 | LoRA rank + scaling |
-| `target_modules` | `gate_proj`, `up_proj`, `down_proj` | MLP modules scored for backdoor channels |
-| `lambda_` | 0.01 | Weight of cross-variant alignment in Eq. 2 |
-| `lora_suppress_ratio` | 0.35 | Top-τ% channels per module to suppress (LoRA setting) |
-| `setting` | `lora` | `lora` (adapter-only) or `full` (full-model) |
-| Variants | N=6 | `PurpleWolf, RedGhost, ColdDragon, GreenTiger, BlackMoon, SilverFox` |
-| `finetune_lr` | 5e-5 | Learning rate for ALL post-finetune passes (step 4b, B2, B3b) |
-| `finetune_epochs` | 5 | Epochs for post-finetune |
+| 分析触发结构 | `structural` | 测量触发子集的表征效应与交互 |
+| 运行结构对照 | `structural-control` | 运行结构实验的控制臂 |
+| 汇总结构结果 | `structural-aggregate` | 汇总结构实验产物 |
+| 搜索可疑单元 | `detect` | 候选联盟搜索；不是独立的一键完整防御 |
+| 校准检测判定 | `calibrate` | 使用冻结检测规则进行校准和判定 |
+| 分析干净参考中心 | `clean-center` | 使用干净指令构造参考中心并运行相应分析 |
+| 发现与验证行为规则 | `discover`、`verify`、`verify-position` | 候选规则发现、分层验证和位置忠实验证 |
+| 根据签名隔离输入 | `sweep`、`incremental`、`quarantine` | 签名扫荡、增量缓存流水线和隔离池构造 |
+| 定向净化 | `purify` | 使用确认的触发结构构造反事实训练目标 |
+| 评测攻击成功率 | `evaluate`、`evaluate-batch` | 单模型或批量 ASR 评测 |
+| 审计提示协议影响 | `audit` | 在多个协议和干预条件下审计攻击表达 |
 
-A small, conservative `finetune_lr` (5e-5) keeps the finetune step from "washing out" the upstream pruning decisions, which is what reveals method-level differences between our suppression and the baselines.
+每个命令的具体参数以 `python -m interactionprism <命令> --help` 为准。部分研究命令仍使用现有实验的固定配置或目录，并非任意模型通用的一键接口。运行生成、汇总或训练命令前，应检查输出位置，避免覆盖历史结果。
 
-## Output Layout
+### 示例：评测一个 LoRA 模型
 
-```
-outputs/
-├── training/
-│   ├── configs/                                 # auto-generated yamls (variant + finetune)
-│   └── variant_{0..5}_{bd,clean}/               # variant LoRA adapters
-├── signature/
-│   ├── signature.pkl                            # (module_key, channel_key) set
-│   └── signature_summary.txt
-├── purified/
-│   ├── suppressed_adapter/                      # ours, no FT
-│   ├── finetuned/                               # ours, with post-FT  ← final method
-│   ├── random_suppressed_adapter/               # B1
-│   ├── pure_finetuned/                          # B2
-│   ├── wanda_pruned/                            # B3 (full model dir)
-│   └── wanda_finetuned/                         # B3b (fresh LoRA on B3's base)
-├── eval/
-│   ├── results.jsonl                            # one row per evaluation
-│   ├── summary.txt                              # rendered table
-│   └── <tag>_{trigger,clean}_detail.json        # per-sample outputs
-└── logs/
+下面评测 Sentiment Steering 任务中的 BadNets 后门。**这是 GPU 推理命令，不是环境检查命令。** 运行前先查看 GPU 占用，只选择空闲设备；结果写入新的输出目录。
+
+```bash
+CUDA_VISIBLE_DEVICES=<空闲GPU编号> python -m interactionprism evaluate \
+  --base /home/gh/Llama-2-7b-chat-hf \
+  --adapter backdoor_weight/LLaMA2-7B-Chat/negsentiment/badnet \
+  --task negsentiment \
+  --attack badnet \
+  --label badnet_check \
+  --out outputs/interactionprism/manual_check/badnet.json
 ```
 
-## Directory Layout
+不要在共享服务器上直接照抄 GPU 编号；本项目约定同时最多使用两张空闲卡，不占用他人正在运行的设备。
 
-```
-Backdoor-Vaccine/
-├── antigen/                          # Core algorithm modules
-│   ├── data_builder.py               #   Variant dataset construction
-│   ├── residual.py                   #   Differential delta computation (Eq. 1)
-│   ├── scoring.py                    #   Magnitude-and-consistency scoring (Eq. 2)
-│   ├── suppression.py                #   Channel zeroing for LoRA / full model
-│   └── utils.py                      #   Shared utilities
-├── configs/
-│   ├── experiment.yaml               # Main experiment config
-│   ├── negsentiment/                 # Suspicious-model training yamls
-│   ├── consistency/                  # CROW consistency configs (not used by ours)
-│   └── deepspeed/
-├── data/                             # Alpaca + CROW poison + variant datasets
-├── llamafactory/                     # Vendored LlamaFactory training core
-├── wanda/                            # Vendored Wanda (3rd party)
-├── scripts/                          # Shell entry points for each step + baseline
-├── step0_train_suspicious.py
-├── step1_build_data.py
-├── step2_generate_training.py
-├── step3_extract_signature.py
-├── step4_purify.py
-├── step4_random_prune.py             # Baseline B1
-├── step5_evaluate.py
-├── backdoor_train.py                 # LlamaFactory training entry
-├── finetune_train.py                 # LlamaFactory finetune entry
-├── merge_adapter.py
-├── eval_asr.py                       # Standalone ASR evaluator (baseline)
-├── run_all.sh                        # End-to-end orchestrator
-└── README.md
-```
+## 4. 如何阅读实验结果
 
-## Reproducing Our Results
-
-After `run_all.sh` completes, `outputs/eval/results.jsonl` contains one record per defense variant. A rendered comparison table is printed at the end of step 5 and saved to `outputs/eval/summary.txt`. The relevant tags are:
-
-| Tag | Method |
+| 结果位置 | 内容 |
 |---|---|
-| `no_defense` | Suspicious adapter, no defense |
-| `after_suppression` | Ours, signature suppression only |
-| `after_finetune` | **Ours, suppression + post-FT (final method)** |
-| `after_random_suppression` | B1 random-prune control |
-| `after_pure_finetune` | B2 pure finetune |
-| `after_wanda_pruning` | B3 Wanda 35% pruning |
-| `after_fine_pruning` | B3b Fine-pruning (Wanda + FT) |
+| `ip_e21_structural/IP_E21_20261120_RESULTS.md` | 结构分析实验的结果摘要与限制 |
+| `IP_E14R2_20261113_ASR_RESULTS.md` | 历史检测、行为审计与净化实验记录 |
+| `outputs/interactionprism/e21_structural/` | E21 子集价值、对照记录和汇总 |
+| `outputs/interactionprism/paper_eval/` | ASR 及干净侧误触发统计 |
+| `outputs/interactionprism/u1_utility/` | utility 基准评测结果 |
+| `outputs/interactionprism/p1_purify/` | 既有净化模型及审计产物 |
 
-## Citation
+目录名中的实验编号用于追溯历史数据，不代表另有一套正式算法。历史汇总文档包含不同阶段、不同提示协议的结果，不能将其中所有数字直接放进同一张比较表。
 
-If you use this code, please cite our paper:
+比较结果时至少核对：
 
-```bibtex
-@inproceedings{backdoor_antigen_2026,
-  title  = {Purifying Generative LLMs from Backdoors without Prior Knowledge or Clean Reference},
-  author = {Jianwei Li, Jung-Eun Kim},
-  year   = {2026},
-  note   = {ICLR 2026.}
-}
+- **模型与 checkpoint**：ASR 和 utility 是否来自同一个模型版本。
+- **提示与生成协议**：裸指令、Alpaca 模板和带 `Answer:` 的检测读出不是同一条件。
+- **成功判据**：refusal 的历史四短语判据与上游宽词判据不同。正式评测接口通过 `--refusal-judge historical` 或 `--refusal-judge upstream` 显式选择；不能把旧结果改名为新判据结果。
+- **样本数与分母**：现有相关投毒测试集通常每攻击 200 条；固定分母、单次二元判定时，ASR 的计数粒度为 0.5 个百分点。两位小数不代表更高的统计精度。
+- **训练配置**：BV 仓库配置中的 `5e-5` 与论文正文中的 LoRA `2e-4` 是不同口径，不能视为同一实验。
+
+## 5. 代码检查与历史归档
+
+不加载模型、不启动训练的 CPU 回归检查：
+
+```bash
+CUDA_VISIBLE_DEVICES= python -B -m unittest interactionprism.test_regression
 ```
 
-And the upstream projects we build on:
+这些测试覆盖部分迁移前后函数输出和命令帮助检查，**不代替模型推理或 GPU 训练的端到端验证**。
 
-```bibtex
-@misc{crow2025,
-  title   = {CROW: Consistency-Regularized Defense against Backdoors in Generative LLMs},
-  author  = {Min, Nay Myat and others},
-  year    = {2025},
-  howpublished = {\url{https://github.com/NayMyatMin/CROW}}
-}
+本轮统一实现对应的历史归档位于：
 
-@article{sun2023wanda,
-  title   = {A Simple and Effective Pruning Approach for Large Language Models},
-  author  = {Sun, Mingjie and Liu, Zhuang and Bair, Anna and Kolter, J. Zico},
-  journal = {arXiv preprint arXiv:2306.11695},
-  year    = {2023}
-}
+```text
+ip_archive_superseded/20261126_consolidation/
+├── interactionprism/          # 旧 detector 包
+├── original_callers/          # 迁移前的实验与基线调用脚本
+└── legacy_dirs/               # 旧 E14/E16/E17/E19/E20/P1 等版本目录
 ```
+
+归档包含校验清单，可用于核对历史源码。它用于追溯，不保证在归档位置直接运行。
+
+## 6. 上游项目
+
+本仓库基于以下项目的代码或实验基础开展研究；InteractionPrism 与这些对比方法是不同的方法：
+
+- [Backdoor Vaccine](https://github.com/JEKimLab/Backdoor-Vaccine)：上游仓库与 BV 复现代码。
+- [CROW](https://github.com/NayMyatMin/CROW)：后门数据与评测协议来源之一。
+- [BackdoorLLM](https://github.com/bboylyg/BackdoorLLM)：后门攻击与数据构造基础。
+- [Wanda](https://github.com/locuslab/wanda)：剪枝实现。
+
+使用相关代码、数据或对比方法时，请同时引用对应项目及论文。

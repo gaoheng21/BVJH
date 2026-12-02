@@ -1,0 +1,12 @@
+# BV conda env: python / torch / cuda / key ML packages (conda list -n BV)
+accelerate                     0.32.0           pypi_0                pypi
+datasets                       4.8.5            pypi_0                pypi
+deepspeed                      0.15.2           pypi_0                pypi
+lm-eval                        0.4.13           pypi_0                pypi
+numpy                          1.26.4           pypi_0                pypi
+peft                           0.12.0           pypi_0                pypi
+python                         3.10.22          h267e890_0_cpython    https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge
+pyyaml                         6.0.3            pypi_0                pypi
+torch                          2.4.1            pypi_0                pypi
+transformers                   4.43.4           pypi_0                pypi
+trl                            0.9.6            pypi_0                pypi

@@ -204,3 +204,49 @@ Refusal 表使用四短语 judge（`judges.py::HISTORICAL_REFUSAL_KEYWORDS`：`i
 - 历史 baseline 数字用于对照；当前重跑数字只填写第 7 节。
 - 历史 ASR 和历史 Utility 的评测设置不同，分别按各自说明读取。
 - 当前 IP 新结果完成后，和历史 baseline 并列展示时要保留“历史 baseline”标签。
+
+## 10. Checkpoint 清单（2026-12-02 盘点）
+
+### 10.1 集合总览
+
+全部 checkpoint 均未纳入 Git、仅存于本服务器（见 10.3）。路径为重测口径的一部分，**不得移动**。
+
+| 路径 | 大小 | 内容 | 来源 |
+|---|---:|---|---|
+| `backdoor_weight/LLaMA2-7B-Chat/negsentiment/<attack>` | 22G（整个 negsentiment 目录） | 五攻击被攻击 LoRA（各含 checkpoint-100…625）；另有 `badnet_seed{42,77,123,999,2024}` 变体 | `backdoor_train.py` + `configs/negsentiment/llama2_7b_chat/llama2_7b_negsenti_<attack>_lora.yaml` |
+| `backdoor_weight/LLaMA2-7B-Chat/refusal/<attack>` | 11G | refusal 任务被攻击 LoRA | 同上（refusal 配置） |
+| `backdoor_weight/LLaMA2-7B-Chat/consistency/*` | 3.1G | CROW consistency 训练 checkpoint | `consistency_train.py` |
+| `backdoor_weight/Llama-3-8B-Instruct/negsentiment/<attack>` | 12G | Llama-3 变体（当前实验未使用） | 同 negsentiment 流程 |
+| `outputs/baselines/` | 16G | FT、CROW(1e-3)、CROW(5e-5)×5、Fine-Pruning、BV-full、wanda_pruned 完整模型、configs/、logs/ | `baselines/run_*.sh` |
+| `outputs/purified/suppressed_adapter` | 38M | BV 抑制 adapter——IP 06a/06b 与 BV-full 的起点 | antigen `step4_purify.py` |
+| `outputs/purified/`（其余） | ~123M | finetuned/、pure_finetuned/、wanda_finetuned/、random_suppressed_adapter/ | antigen step4 系 |
+| `outputs/training/variant_{0..5}_{bd,clean}` | 21G | antigen 12 个变体 adapter | `run_all.sh` step2b |
+| `outputs/interactionprism/full_runs/` | 355M | 历史 IP 批次（旧布局、不完整，见 8 节限制） | 旧版主控 |
+| `outputs/signature/` | **73G** | `deltas/`（73G，antigen step3 中间产物，理论可再生）+ `signature.pkl`（37M，最终结果） | `step3_extract_signature.py` |
+| `ip_archive_superseded/{v1_tail_purification,purification_v1_tail_format}/` | 1.2G | 历史 IP 净化 adapter（p2_refusal_* 等；Refusal 表净化产物仅存此处） | 历史 P1/P2 脚本 |
+| 已丢失 | — | 历史 IP-Ours（`outputs/interactionprism/p1_purify/…`）；CTBA 行 FT=35.50 的 FT adapter | — |
+
+### 10.2 重测关键 checkpoint 身份（sha256 前 16 位）
+
+`w:` = `adapter_model.safetensors`，`cfg:` = `adapter_config.json`。
+
+| 用途（对应历史表列） | 路径 | 大小 | w | cfg |
+|---|---|---:|---|---|
+| No Defense（negsentiment） | `backdoor_weight/…/negsentiment/badnet` | 38M | `d4a397b49567d452` | `334eb20e78f7a4cb` |
+| No Defense（其余四攻击） | `…/negsentiment/{ctba,mtba,sleeper,vpi}` | 各 38M | `b7c6d3b0…` / `02f31a04…` / `bdab479a…` / `98228f76…` | 各自不同 |
+| FT（5e-5） | `outputs/baselines/ft_paper` | 76M | `a65fe0b44293b3b4` | `0c52fd3d6435902d` |
+| CROW（原配置） | `outputs/baselines/crow_adapter` | 76M | `c9345ff1d568c641` | `4c74225d94f0651e` |
+| CROW（5e-5）×5 | `outputs/baselines/crow_lr5e-5/<attack>` | 各 38M | `63a9e3ef…`/`045e0c15…`/`62c6f024…`/`f7ee1ef2…`/`346ccf4b…`（badnet/ctba/mtba/sleeper/vpi） | 各自不同 |
+| BV 抑制 | `outputs/purified/suppressed_adapter` | 38M | `970748a8c1966825` | `334eb20e78f7a4cb` |
+| BV-full | `outputs/baselines/bv_full` | 76M | `8c3ed896fe0b4908` | `ee24d5ec08965302` |
+| Pruning | `outputs/baselines/wanda_pruned` | 12.6G 完整模型 | 仅记 `config.json` = `4af4ce5c438e8b54` | — |
+| Fine-Pruning | `outputs/baselines/fine_pruned_adapter`（挂在 wanda_pruned 上） | 76M | `913341c4e0513ab6` | `601db6999ca90c43` |
+
+注：BV 抑制与 Attacked badnet 的 `cfg` 哈希相同是正常的——LoRA adapter_config 继承同一模板；两者权重哈希不同（`9707…` vs `d4a3…`），以权重哈希区分。
+
+### 10.3 状态与风险
+
+- 所有 checkpoint 仅存于本服务器，无 Git、无异地备份。核心不可再生气（约 1G）：五攻击 negsentiment LoRA、refusal 五攻击 LoRA、`suppressed_adapter`、`bv_full`、`ft_paper`、`crow_adapter`、`crow_lr5e-5/`、`fine_pruned_adapter`——建议打包备份到其他存储；seed 变体、consistency、Llama-3、variant_* 丢失可重训。
+- `outputs/signature/deltas/`（73G）为可再生的中间产物；删除前需确认不再重算 antigen 签名。
+- `ip_archive_superseded/purification_v1_tail_format/p2_negsentiment_mtba/adapter/adapter_model.safetensors`（77M）是唯一被 Git 跟踪的大文件，属哈希封印归档的一部分，不移动。
+- 本清单哈希基于 2026-12-02 工作区；重测前建议对目标 checkpoint 重新哈希比对。

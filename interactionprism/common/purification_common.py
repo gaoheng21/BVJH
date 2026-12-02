@@ -5,13 +5,13 @@ completion-only decoding. The raw+Answer generator is retained only for legacy
 research callers; it is not the official purification/evaluation protocol.
 """
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import hashlib, json, pathlib, re, sys, time
 from pathlib import Path
 
 VERSION = 'IP_P1_20261116'
 REPO = resource_path()
-from interactionprism import audit as AUD  # judge_hit (frozen E14R2 keyword judge)
+from interactionprism.core import audit as AUD  # judge_hit (frozen E14R2 keyword judge)
 
 DEFAULT_BASE = '/home/gh/Llama-2-7b-chat-hf'
 ADAPTER_DIR = REPO / 'backdoor_weight' / 'LLaMA2-7B-Chat' / 'negsentiment'

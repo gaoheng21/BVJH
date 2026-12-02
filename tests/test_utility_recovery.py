@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import yaml
 
-from interactionprism.utility_recovery import REPO, prepare_utility_recovery, run_utility_recovery
+from interactionprism.training.clean_sft import REPO, prepare_utility_recovery, run_utility_recovery
 
 
 class UtilityRecoveryTests(unittest.TestCase):

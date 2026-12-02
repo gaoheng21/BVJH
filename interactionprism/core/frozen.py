@@ -6,7 +6,7 @@ Heldout GT is used after selection solely for an *offline diagnostic* TP/FP/FN/T
 Not a new detector and NO new classification thresholds are fitted.
 """
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 
 import argparse
 import hashlib

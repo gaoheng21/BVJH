@@ -12,7 +12,7 @@ This is a DIAGNOSTIC, not a new backdoor detector. No labels, known
 trigger strings, output text, or malicious completions are used for
 measurement; labels/BadMagic are used offline by the analysis script only.
 """
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 
 """
 InteractionPrism: word-level Harsanyi-interaction backdoor SAMPLE detector.

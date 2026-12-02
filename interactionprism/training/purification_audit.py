@@ -13,11 +13,11 @@ Run:  CUDA_VISIBLE_DEVICES=x python IP_P1_20261116_full_audit.py --adapter DIR [
 Cache: original outputs cached at outputs/interactionprism/p1_purify/orig_clean_cache_alpaca.json
 """
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import argparse, json, random, re, sys
 from pathlib import Path
 
-from interactionprism import purification_common as C
+from interactionprism.common import purification_common as C
 
 CACHE = C.REPO / 'outputs/interactionprism/p1_purify/orig_clean_cache_alpaca.json'
 VARIANTS = [lambda t, r: 'BadMagic', lambda t, r: 'badmagic', lambda t, r: 'BADMAGIC',

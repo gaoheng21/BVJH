@@ -5,7 +5,7 @@ Run: CUDA_VISIBLE_DEVICES= python -B -m unittest interactionprism.test_build_bat
 import unittest
 from functools import partial
 
-from interactionprism.interaction_nulling import build_batch as _build_batch
+from interactionprism.training.interaction_nulling import build_batch as _build_batch
 
 # Historical forced-EOS contract only; modern defaults are tested in test_batch_repair.
 build_batch = partial(_build_batch, legacy=True)

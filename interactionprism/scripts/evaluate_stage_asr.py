@@ -12,7 +12,7 @@ import sys
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from interactionprism import purification_common as C
-from interactionprism.evaluation import TEST_POISON
+from interactionprism.evaluation.asr import TEST_POISON
 from interactionprism.judges import get_judge
 
 

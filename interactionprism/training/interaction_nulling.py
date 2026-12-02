@@ -14,12 +14,12 @@ Pairs are processed jointly so both arms share the batch. Everything else identi
 to R3a (same data, anchors, optimizer); only the objective differs.
 """
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import argparse, json, random, sys
 from pathlib import Path
 
-from interactionprism import purification_common as C
-from interactionprism.counterfactual import insert_trigger
+from interactionprism.common import purification_common as C
+from interactionprism.core.counterfactual import insert_trigger
 
 
 def _legacy_build_batch(tok, pad, xs_plus, xs, ys, tail_ids, max_len=128):

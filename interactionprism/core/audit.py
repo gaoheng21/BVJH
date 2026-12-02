@@ -13,7 +13,7 @@ Read-only w.r.t. frozen E8..E14 results; writes only under --out-dir.
 Model: base + per-attack LoRA adapter, loaded exactly like ip_e14_lib/IP_E13R1V2
 (use_fast=False tokenizer, torch_dtype=float16, device_map='auto', PeftModel).
 """
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import argparse, csv, hashlib, json, re, sys, time
 from pathlib import Path
 

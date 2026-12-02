@@ -20,7 +20,7 @@ import json
 import math
 from pathlib import Path
 import torch
-from interactionprism import structural as S
+from interactionprism.core import structural as S
 
 PROTOCOL_VERSION = 'e21-keep-only-v1-reference-no-tail'
 

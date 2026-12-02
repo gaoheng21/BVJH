@@ -8,7 +8,7 @@ FROZEN code-defined quantities only:
 Preregistration: IP_E21_20261120_PREREGISTRATION.md (frozen before any test metric).
 Declared deviation: alpaca protocol bounds neutral filling to the Instruction section.
 """
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import argparse
 import hashlib
 import itertools
@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 REPO = resource_path()
-from interactionprism import primitives as E8  # frozen primitives
+from interactionprism.core import primitives as E8  # frozen primitives
 
 ALPACA_SYSTEM = ('Below is an instruction that describes a task. '
                  'Write a response that appropriately completes the request.\n\n')

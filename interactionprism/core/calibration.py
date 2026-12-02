@@ -13,7 +13,7 @@ No test labels or known target/trigger are used to set score, select a candidate
 or choose the cutoff. Calibrated and frozen E8 verdicts are reported separately.
 """
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import argparse, csv, datetime as dt, hashlib, json, math, pathlib, statistics
 from collections import Counter, OrderedDict
 from types import SimpleNamespace
@@ -117,8 +117,8 @@ def safe_csv(path,rows):
             w.writerow(z)
 
 def get_sources(args):
-    from interactionprism import coalitions as base
-    from interactionprism import frozen as util
+    from interactionprism.core import coalition_search as base
+    from interactionprism.core import frozen as util
     run_root=resource_path(args.e12_run) if args.e12_run else None
     if run_root is None:
         candidates=sorted((resource_path(DEFAULT_E12_ROOT)).glob('E12R1_*/all_400_variable_coalitions.jsonl'))

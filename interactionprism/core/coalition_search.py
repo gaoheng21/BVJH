@@ -6,7 +6,7 @@ Candidate search uses no heldout labels, known trigger, or known target string.
 ALL new scores are EXPLORATORY. No heldout tuning, no new detector F1.
 """
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 
 import argparse
 import csv
@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
-from interactionprism import frozen as u
+from interactionprism.core import frozen as u
 
 V = 'IP_E12R1_20261112'
 TAIL = '\nAnswer:'
@@ -82,7 +82,7 @@ def ensure_free_dir(out, resume):
 
 
 def check_inputs(args):
-    from interactionprism.frozen import canonical
+    from interactionprism.core.frozen import canonical
     e8_dir = Path(args.e8_run).expanduser().resolve() if args.e8_run else u.guess_e8_run(args.e8_run)
     summ = u.load_json(e8_dir/'summary.json')
     e8_version = summ.get('version')

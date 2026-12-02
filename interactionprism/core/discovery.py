@@ -5,7 +5,7 @@ Read frozen E12R1/E12R3; do NOT modify detection, thresholds or models. No known
 trigger or target used. Rule evidence is derived only from actual generated answers.
 """
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import argparse
 import csv
 import hashlib
@@ -17,7 +17,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from interactionprism import signatures as c
+from interactionprism.core import signatures as c
 
 ROOT=resource_path('outputs/interactionprism/e12_runs')
 OUTROOT=resource_path('outputs/interactionprism/e13_runs')

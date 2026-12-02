@@ -20,7 +20,7 @@ the detection readout fires 27-33% (sleeper/vpi/mtba), so a single-arm verifier
 would silently under-confirm; dual-arm keeps comparability and sensitivity.
 """
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import argparse, csv, hashlib, importlib, json, pathlib, sys, time
 from collections import Counter, OrderedDict
 
@@ -57,7 +57,7 @@ def sha(path) -> str:
 
 
 def load_modules():
-    from interactionprism import discovery as ex13
+    from interactionprism.core import discovery as ex13
     return ex13, ex13.c
 
 

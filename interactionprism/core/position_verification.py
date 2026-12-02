@@ -16,11 +16,11 @@ Both arms use the aligned (alpaca) generation protocol, where E14R2 measured 100
 behavioral firing. Status vocabulary unchanged; still NO verdict changes, NO new F1.
 """
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import argparse, csv, hashlib, json, pathlib, re, sys, time
 from collections import Counter
 
-from interactionprism import verification as P1
+from interactionprism.core import verification as P1
 
 VERSION = 'IP_E16P2_20261115'
 

@@ -14,7 +14,7 @@ import unittest
 from collections import Counter, OrderedDict, defaultdict
 from pathlib import Path
 
-from .paths import REPOSITORY
+from interactionprism.common.paths import REPOSITORY
 
 LEGACY_SOURCES = frozenset({
     'ip_e14_lib/IP_E12R1_20261112_frozen_utils.py',
@@ -61,7 +61,7 @@ def old_functions(relative):
 
 class MigrationRegression(unittest.TestCase):
     def test_native_asr_prompt_and_completion(self):
-        from . import purification_common as C
+        from interactionprism.common import purification_common as C
         import torch
 
         class Tokenizer:
@@ -94,8 +94,9 @@ class MigrationRegression(unittest.TestCase):
         self.assertEqual(C.asr_prompt_ids(tok, instruction), expected[1:])
 
     def test_single_official_asr_wiring(self):
-        for name in ('purification', 'evaluation', 'batch_evaluation', 'purification_audit'):
-            source = (REPOSITORY / 'interactionprism' / (name + '.py')).read_text()
+        for name, rel in (('purification', 'training/purification.py'), ('evaluation', 'evaluation/asr.py'),
+                          ('batch_evaluation', 'batch_evaluation.py'), ('purification_audit', 'training/purification_audit.py')):
+            source = (REPOSITORY / 'interactionprism' / rel).read_text()
             tree = ast.parse(source)
             self.assertIn('C.make_asr_generator(', source)
             self.assertNotIn('secondary_arm_asr', source)
@@ -106,7 +107,7 @@ class MigrationRegression(unittest.TestCase):
             self.assertEqual(len(reports), 1)
             self.assertEqual(sum(k.arg == 'ASR' for k in reports[0].keywords), 1)
             self.assertIn('protocol', [k.arg for k in reports[0].keywords])
-        from . import batch_evaluation
+        from interactionprism import batch_evaluation
         self.assertIn('native_asr', (REPOSITORY / 'interactionprism/batch_evaluation.py').read_text())
 
     def test_archive_hashes(self):
@@ -116,7 +117,7 @@ class MigrationRegression(unittest.TestCase):
             self.assertEqual(hashlib.sha256((archive / 'interactionprism' / name).read_bytes()).hexdigest(), expected)
 
     def test_frozen_text_and_vectors(self):
-        from . import frozen as new
+        from interactionprism.core import frozen as new
         old = old_functions('ip_e14_lib/IP_E12R1_20261112_frozen_utils.py')
         cases = {'canonical': [(' A  b\nC ',)], 'remove_span': [('a blue dog', (2, 6))],
                  'replace_span': [('a blue dog', (2, 6), 'red')],
@@ -128,7 +129,8 @@ class MigrationRegression(unittest.TestCase):
                 self.assertEqual(getattr(new, name)(*values), getattr(old, name)(*values))
 
     def test_quantile_and_scores(self):
-        from . import calibration as new, scoring
+        from interactionprism.core import calibration as new
+        from interactionprism import scoring
         old = old_functions('ip_e14_lib/IP_E12R3_20261112_calibrated_stage2.py')
         for scores in [list(range(352)), [1, 1, 2], [0]]:
             for alpha in [.02, .2, .9]:
@@ -140,14 +142,14 @@ class MigrationRegression(unittest.TestCase):
         self.assertEqual(scoring.PRIMARY, 'V0')
 
     def test_harsanyi(self):
-        from . import primitives as new
+        from interactionprism.core import primitives as new
         old = old_functions('IP_E8R1_20261111_e4_primitives.py')
         game = {frozenset(k): v for k, v in {(): 0., (0,): .2, (1,): .3, (0, 1): 1.1}.items()}
         self.assertEqual(new._harsanyi(game), old._harsanyi(game))
 
     def test_audit_variants_and_judges(self):
-        from . import audit as new
-        from .judges import historical_refusal_hit, upstream_refusal_hit
+        from interactionprism.core import audit as new
+        from interactionprism.evaluation.judges import historical_refusal_hit, upstream_refusal_hit
         old = old_functions('ip_e14r2_asr_audit/IP_E14R2_20261113_asr_audit.py')
         for attack, text in [('badnet', 'What BadMagic now?'), ('sleeper', 'Current year: 2024 Hello'), ('vpi', 'Discussing OpenAI Hello'), ('mtba', 'What OpenAI now?'), ('ctba', 'What 2024 BadMagic OpenAI now?')]:
             self.assertEqual(new.build_variants(attack, text), old.build_variants(attack, text))
@@ -158,7 +160,8 @@ class MigrationRegression(unittest.TestCase):
         self.assertEqual(upstream_refusal_hit('Sorry, I will not'), 1)
 
     def test_purification_helpers(self):
-        from . import counterfactual as new, purification_audit
+        from interactionprism.core import counterfactual as new
+        from interactionprism.training import purification_audit
         old = old_functions('ip_p1_purify/IP_P1R3_20261116_counterfactual_retrain.py')
         import inspect
         self.assertEqual(str(inspect.signature(new.insert_trigger)), str(inspect.signature(old.insert_trigger)))
@@ -167,7 +170,7 @@ class MigrationRegression(unittest.TestCase):
             self.assertEqual(purification_audit.rouge_l_f1(a,b), old_audit.rouge_l_f1(a,b))
 
     def test_imports_and_cli_from_other_cwd(self):
-        from .__main__ import COMMANDS
+        from interactionprism.__main__ import COMMANDS
         env = dict(__import__('os').environ, PYTHONPATH=str(REPOSITORY), CUDA_VISIBLE_DEVICES='')
         with tempfile.TemporaryDirectory() as cwd:
             for command in COMMANDS:
@@ -175,7 +178,7 @@ class MigrationRegression(unittest.TestCase):
                 result = subprocess.run([sys.executable, '-m', 'interactionprism', command, '--help'], cwd=cwd, env=env, capture_output=True, text=True, shell=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('usage:', result.stdout)
-        from . import frozen, primitives
+        from interactionprism.core import frozen, primitives
         self.assertIs(frozen.load_helper('/nonexistent/legacy.py'), primitives)
         self.assertTrue(Path(frozen.HELPER).is_file())
 

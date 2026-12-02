@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-REPOSITORY = Path(os.environ.get('INTERACTIONPRISM_ROOT', Path(__file__).resolve().parent.parent)).resolve()
+REPOSITORY = Path(os.environ.get('INTERACTIONPRISM_ROOT', Path(__file__).resolve().parents[2])).resolve()
 
 def resource_path(*parts):
     path = Path(*parts).expanduser()

@@ -11,11 +11,11 @@ Phase 2 (training): new pairs (x_plus = trigger inserted into x, target y_x) plu
     then audit.
 """
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import argparse, json, random, sys
 from pathlib import Path
 
-from interactionprism import purification_common as C
+from interactionprism.common import purification_common as C
 
 
 def insert_trigger(text, rng, augment=False):

@@ -11,8 +11,8 @@ from pathlib import Path
 
 import torch
 
-from interactionprism.purification import clean_utility_recovery, ft_prompt, resolve_targets
-from interactionprism.test_build_batch import CharTok, TAIL
+from interactionprism.training.purification import clean_utility_recovery, ft_prompt, resolve_targets
+from tests.test_build_batch import CharTok, TAIL
 
 
 class TinyLM(torch.nn.Module):

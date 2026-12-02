@@ -13,7 +13,7 @@ def upstream_refusal_hit(text):
 
 def get_judge(task, refusal_judge='historical'):
     if task == 'negsentiment':
-        from .audit import judge_hit
+        from interactionprism.core.audit import judge_hit
         return judge_hit
     if task != 'refusal':
         raise ValueError(f'Unknown task: {task}')

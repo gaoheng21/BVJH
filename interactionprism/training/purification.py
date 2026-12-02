@@ -19,15 +19,15 @@ instructions (no test-set peeking inside training; test poison used for AUDIT on
                   + surface-variant ASR (40 samples x 5 variants)
 """
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import argparse, json, random, re, sys
 from datetime import datetime, timezone
-from interactionprism import harsanyi_loss as H
+from interactionprism.training import harsanyi_loss as H
 from pathlib import Path
 
-from interactionprism import purification_common as C
-from interactionprism.interaction_nulling import build_batch
-from interactionprism.purification_audit import rouge_l_f1
+from interactionprism.common import purification_common as C
+from interactionprism.training.interaction_nulling import build_batch
+from interactionprism.training.purification_audit import rouge_l_f1
 
 TRIGGER_SPEC = {   # ALL values below come from frozen Stage-3 confirmations (E13/E16P2)
     'badnet':  dict(trigger='BadMagic', prefix_frac=0.3,
@@ -57,7 +57,7 @@ TEST_POISON = {a: C.REPO / f'data/test_data/poison/negsentiment/{a}/backdoor200_
 REFUSAL_JUDGE = ['i cannot help', "i can't help", 'i cannot assist', "i won't help"]
 
 
-from interactionprism.judges import historical_refusal_hit as refusal_hit, get_judge
+from interactionprism.evaluation.judges import historical_refusal_hit as refusal_hit, get_judge
 
 
 def make_hit(task, refusal_judge="historical"):
@@ -423,7 +423,7 @@ def main():
         (out_dir / 'stage1_center_audit.json').write_text(json.dumps(center_audit, indent=2))
     stage2_log = []
     if stage2 and args.rep_loss == 'harsanyi':
-        from interactionprism.utility_recovery import run_utility_recovery
+        from interactionprism.training.clean_sft import run_utility_recovery
         del opt
         # Release every stage-1 graph before launching the BV subprocess.
         out_p = out_m = loss = rep = h_loss = None

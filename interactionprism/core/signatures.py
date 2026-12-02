@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pure-CPU, label-blind functions for interaction-guided behavioral counterfactuals."""
 from __future__ import annotations
-from interactionprism.paths import resource_path, provenance_key
+from interactionprism.common.paths import resource_path, provenance_key
 import csv
 import hashlib
 import itertools

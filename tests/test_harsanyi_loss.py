@@ -2,13 +2,13 @@
 import json
 import re
 from unittest.mock import patch
-from interactionprism import structural as S
+from interactionprism.core import structural as S
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 import torch
-from interactionprism import harsanyi_loss as H
+from interactionprism.training import harsanyi_loss as H
 
 
 class Toy(torch.nn.Module):
@@ -89,7 +89,7 @@ class ExactLossTests(unittest.TestCase):
         self.assertTrue(torch.all(captured[0].grad.abs().sum(-1) > 0))
 
     def test_anchor_cache_identity_rejects_stale_order_and_size(self):
-        from interactionprism.purification import resolve_targets
+        from interactionprism.training.purification import resolve_targets
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)/'cache.json'
             identity = dict(model='initial',protocol='alpaca',generation={'max_new_tokens':256})

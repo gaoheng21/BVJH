@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""ASR audit under the PAPER protocol: raw instruction, no template, no tail,
-greedy, 128 new tokens. This is the ONLY valid protocol for all ASR reporting
-(detection-stage \\nAnswer: amplification is FORBIDDEN outside Stage-1 search).
+"""Legacy raw-paper ASR research audit (not official ASR reporting).
 
-Evaluates all defense baselines + Ours on BadNets x Sentiment test set.
-Usage: CUDA_VISIBLE_DEVICES=x python audit_asr_paper_protocol.py
+Use python -m interactionprism evaluate for the single official native Alpaca ASR.
+This historical runner retains raw/128-token semantics for reproducibility.
 """
 import json, sys, time
 from pathlib import Path
@@ -65,7 +63,7 @@ def main():
     clean = [d['instruction'] for d in json.load(open(TEST_CLEAN))]
 
     print('========== COPY_TO_CHATGPT_BEGIN ==========')
-    print('[ASR audit] PAPER protocol: raw instruction, no template/tail, greedy 128tok')
+    print('[LEGACY research audit, NOT official ASR] PAPER protocol: raw instruction, no template/tail, greedy 128tok')
     print(f'judge = frozen eval_asr.py keywords; scenario = BadNets x Sentiment; n=200+100')
 
     def run_adapter(tag, adapter_path, base=BASE):

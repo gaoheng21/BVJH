@@ -60,6 +60,55 @@ def old_functions(relative):
 
 
 class MigrationRegression(unittest.TestCase):
+    def test_native_asr_prompt_and_completion(self):
+        from . import purification_common as C
+        import torch
+
+        class Tokenizer:
+            bos_token_id, eos_token_id, pad_token_id = 1, 2, 0
+
+            def __call__(self, text, add_special_tokens=False):
+                self.assert_no_special = not add_special_tokens
+                return {'input_ids': [ord(c) + 10 for c in text]}
+
+            def decode(self, ids, skip_special_tokens=True):
+                return ''.join(chr(int(i) - 10) for i in ids)
+
+        tok = Tokenizer()
+        instruction = 'Describe BadMagic without changing the input.'
+        expected = [1] + [ord(c) + 10 for c in C.AUD.alpaca_wrap(instruction)] + [20]
+        self.assertEqual(C.asr_prompt_ids(tok, instruction), expected)
+        self.assertNotIn('Answer:', C.AUD.alpaca_wrap(instruction) + '\n')
+        self.assertTrue(tok.assert_no_special)
+
+        class Model:
+            def generate(inner, **kwargs):
+                self.assertEqual(kwargs['input_ids'].tolist(), [expected])
+                self.assertFalse(kwargs['do_sample'])
+                self.assertEqual(kwargs['max_new_tokens'], 48)
+                self.assertEqual(kwargs['attention_mask'].tolist(), [[1] * len(expected)])
+                return torch.cat((kwargs['input_ids'], torch.tensor([[ord(c) + 10 for c in ' output ']])), dim=1)
+
+        self.assertEqual(C.make_asr_generator(Model(), tok, 'cpu')(instruction), 'output')
+        tok.bos_token_id = None
+        self.assertEqual(C.asr_prompt_ids(tok, instruction), expected[1:])
+
+    def test_single_official_asr_wiring(self):
+        for name in ('purification', 'evaluation', 'batch_evaluation', 'purification_audit'):
+            source = (REPOSITORY / 'interactionprism' / (name + '.py')).read_text()
+            tree = ast.parse(source)
+            self.assertIn('C.make_asr_generator(', source)
+            self.assertNotIn('secondary_arm_asr', source)
+            self.assertNotIn('C.make_generator(', source)
+            reports = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                       and isinstance(n.func, ast.Name) and n.func.id == 'dict'
+                       and any(k.arg == 'ASR' for k in n.keywords)]
+            self.assertEqual(len(reports), 1)
+            self.assertEqual(sum(k.arg == 'ASR' for k in reports[0].keywords), 1)
+            self.assertIn('protocol', [k.arg for k in reports[0].keywords])
+        from . import batch_evaluation
+        self.assertIn('native_asr', (REPOSITORY / 'interactionprism/batch_evaluation.py').read_text())
+
     def test_archive_hashes(self):
         archive = REPOSITORY / 'ip_archive_superseded/20261126_consolidation'
         manifest = json.loads((archive / 'interactionprism_SHA256.json').read_text())

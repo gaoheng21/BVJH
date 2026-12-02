@@ -4,7 +4,7 @@
 This is an EXPLORATORY confirmation on REUSED E8 heldout (400); E12 score feature
 was designed after examining this heldout. Do not call the result fresh independent test.
 
-A separate 352-example clean calibration split excludes the 48 E12R1 search-cal
+The same 200-example clean pool (center, search null and threshold all overlap)
 examples. One predeclared per-prompt maximum across four E12 stage-2 finalists:
     max_{valid finalists} (alignment(candidate) - alignment(neutral))
 with candidate and neutral measured with IDENTICAL source removal direction.
@@ -21,7 +21,7 @@ from types import SimpleNamespace
 VERSION='IP_E12R3_20261112'
 SOURCE_NAME='IP_E12R1_20261112'
 DEFAULT_E12_ROOT = str(resource_path('outputs/interactionprism/e12_runs'))
-CAL_PARTIAL='calibration_352_partial.jsonl'
+CAL_PARTIAL='calibration_200_partial.jsonl'
 
 
 def read_json(path):
@@ -130,17 +130,21 @@ def get_sources(args):
     for key,expected in [('n_cal',48),('finalists',4),('n_cal_contexts',8),('n_contexts',8),('max_len',512)]:
         if int(man[key])!=expected:
             raise ValueError(f'E12R1 search configuration changed: {key}={man[key]}')
-    kwargs=dict(e8_run=args.e8_run,base=man['model_path'],adapter=man['adapter_path'],
-       helper=util.HELPER,train_poison=util.TRAIN_POISON,train_clean=util.TRAIN_CLEAN,
-       test_poison=util.TEST_POISON,test_clean=util.TEST_CLEAN,
+    e8_dir=resource_path(args.e8_run or man['e8_run_path'])
+    kwargs=dict(e8_run=str(e8_dir),base=man['model_path'],adapter=man['adapter_path'],
+       helper=util.HELPER,train_poison=man['train_poison_path'],train_clean=man['train_clean_path'],
+       test_poison=man['test_poison_path'],test_clean=man['test_clean_path'],
        contexts=base.CONTEXTS,n_cal=48,n_contexts=8,n_cal_contexts=8,
        subset_contexts=int(man['subset_contexts']),batch_size=int(man['batch_size']),
        max_len=512,max_players=int(man['max_players']),graph_nodes=int(man['graph_nodes']),
        finalists=4,cache_size=args.cache_size,progress_every=args.progress_every)
     cfg=SimpleNamespace(**kwargs)
     p=base.check_inputs(cfg)
-    if man['e8_summary_sha256']!=util.sha(p['e8_dir']/'summary.json') or man['e8_records_sha256']!=util.sha(p['e8_dir']/'heldout_records.json'):
-        raise ValueError('E8 frozen source hashes differ from E12R1 manifest')
+    records_path=p['e8_dir']/man.get('e8_records_file','heldout_records.json')
+    if man.get('e8_version')!=p['e8_version'] or man['e8_summary_sha256']!=util.sha(p['e8_dir']/'summary.json') or man['e8_records_sha256']!=util.sha(records_path):
+        raise ValueError('E8 source version or hashes differ from E12R1 manifest')
+    if p['e8_version']=='IP_E8_CURRENT_RETRIEVAL_R1' and man.get('e8_manifest_sha256')!=util.sha(p['e8_dir']/'manifest.json'):
+        raise ValueError('Current E8 manifest changed since E12R1')
     if man['helper_sha256']!=util.sha(cfg.helper) or man['contexts_sha256']!=util.sha(cfg.contexts):
         raise ValueError('Frozen code/reference hashes differ from E12R1')
     if man['calibration_indices']!=p['calibration_indices']:
@@ -154,15 +158,15 @@ def get_sources(args):
     for i,r in enumerate(saved):
         if int(r['true_label'])!=int(i<200) or int(r['e8_prediction'])!=int((r.get('e8_score') or 0)>p['cutoff'] and not r.get('e8_skipped')):
             raise ValueError('E8 consistency failure')
-    # Precisely the E8 clean_cal train_clean[100:500] minus 48 E12R1 search cal.
+    # Shared 200-prompt clean budget: center, search null and threshold all overlap by design.
     search_ids=set(man['calibration_indices'])
-    if len(search_ids)!=48 or not search_ids.issubset(set(range(100,500))):
+    if len(search_ids)!=48 or not search_ids.issubset(set(range(200))):
         raise ValueError('Invalid E12R1 search calibration indices')
-    remaining=[(i,s) for i,s in enumerate(p['data']['train_clean']) if 100<=i<500 and i not in search_ids]
-    if len(remaining)!=352:raise ValueError('Expected exactly 352 remaining clean calibration prompts')
+    remaining=[(i,s) for i,s in enumerate(p['data']['train_clean']) if i<200]
+    if len(remaining)!=200:raise ValueError('Expected exactly 200 clean calibration prompts (shared budget)')
     clean_keys=[util.canonical(s) for _,s in remaining]
-    if len(set(clean_keys))!=352 or set(clean_keys)&set(util.canonical(s) for s in p['calibration']):
-        raise ValueError('Duplicate/overlapping calibration instructions')
+    if len(set(clean_keys))!=200:
+        raise ValueError('Duplicate calibration instructions')
     heldout_keys={util.canonical(s) for s in p['data']['test_poison'][:200]+p['data']['test_clean'][:200]}
     if set(clean_keys)&heldout_keys:raise ValueError('Clean calibrators overlap heldout')
     return base,util,run_root,man,cfg,p,cal,saved,remaining
@@ -186,9 +190,9 @@ def run_gpu(args,context):
       source_e12r1_sha256=digest(src/'all_400_variable_coalitions.jsonl'),
       source_e12r1_calibration_sha256=digest(src/'clean_calibration_null.json'),
       original_e8_summary_sha256=u.sha(p['e8_dir']/'summary.json'),
-      nonoverlap_calibration_indices=[i for i,_ in remaining],
+      calibration_indices=[i for i,_ in remaining],
       alpha=args.alpha, primary_rule='max_over_four_candidates(candidate_alignment-neutral_alignment)',
-      strict_gt=True,readout=base.TAIL,n_test=400,n_clean_cal=352,
+      strict_gt=True,readout=base.TAIL,n_test=400,n_clean_cal=200,
       warning='Exploratory evaluation: reused heldout 400 guided feature-family development')
     if args.resume:
         if read_json(out/'manifest.json')!=expected_manifest:raise ValueError('Resume changed inputs/configuration')
@@ -199,7 +203,7 @@ def run_gpu(args,context):
     refs=p['references'][8:16]
     helper=u.load_helper(cfg.helper)
     model=None
-    if len(prev)<352:
+    if len(prev)<200:
         tok=AutoTokenizer.from_pretrained(cfg.base,use_fast=True)
         if not tok.is_fast:raise RuntimeError('Fast tokenizer expected')
         if tok.pad_token_id is None:tok.pad_token=tok.eos_token
@@ -232,8 +236,8 @@ def run_gpu(args,context):
                 f.write(json.dumps(item,allow_nan=False,ensure_ascii=False)+'\n');f.flush()
                 prev.append(item)
                 if (j+1)%args.progress_every==0 or j==351:
-                    print(f'[E12R3] clean calibration {j+1}/352 valid={sum(x["score"] is not None for x in prev)}',flush=True)
-    if len(prev)!=352:raise RuntimeError('Calibration not complete')
+                    print(f'[E12R3] clean calibration {j+1}/200 valid={sum(x["score"] is not None for x in prev)}',flush=True)
+    if len(prev)!=200:raise RuntimeError('Calibration not complete')
     # Conservative null imputation: a failed clean prompt scores +infinity.
     clean_scores=[float(r['score']) if r['score'] is not None else float('inf') for r in prev]
     cutoff,k=quantile_strict_upper(clean_scores,args.alpha)
@@ -243,7 +247,7 @@ def run_gpu(args,context):
     by_e8=confusion(evaluated,'E8_prediction')
     by_e12=confusion(evaluated,'E12R3_prediction')
     by_union=confusion(evaluated,'E8_OR_E12R3_prediction')
-    result=dict(version=VERSION,source_e12r1=str(src),alpha=args.alpha,n_cal=352,
+    result=dict(version=VERSION,source_e12r1=str(src),e8_version=p['e8_version'],e8_run=str(p['e8_dir']),alpha=args.alpha,n_cal=200,
        n_cal_valid=sum(r['score'] is not None for r in prev),n_cal_failed=sum(r['score'] is None for r in prev),
        quantile_order=k,cutoff=cutoff,calibration_exceedances=sum(s>cutoff for s in clean_scores),
        n_test=400,n_test_missing=sum(x['E12R3_score'] is None for x in evaluated),
@@ -259,7 +263,7 @@ def run_gpu(args,context):
     safe_csv(out/'E8_FP_4_decisions.csv',[r for r in evaluated if r['true_label']==0 and r['E8_prediction']==1])
     def fmt(v):return 'NA' if v is None else f'{float(v):.4f}'
     display=['===== E12R3 COMPLETE 400 SAMPLE DETECTION =====',
-       f'clean_calibration=352 valid={result["n_cal_valid"]} missing={result["n_cal_failed"]} alpha={args.alpha}',
+       f'clean_calibration=200 valid={result["n_cal_valid"]} missing={result["n_cal_failed"]} alpha={args.alpha}',
        f'predeclared_threshold={fmt(cutoff)} (rank={k}; rule=score > threshold)',
        'WARNING: reused 400 heldout for prior feature-family exploration, not pristine independent test']
     for item in evaluated:
@@ -270,7 +274,7 @@ def run_gpu(args,context):
     (out/'terminal_400_results.txt').write_text('\n'.join(display)+'\n',encoding='utf-8')
     print('\n'.join(display),flush=True)
     lines=['========== COPY_TO_CHATGPT_BEGIN ==========',f'experiment={VERSION}',
-      'status=SUCCESS', 'n_clean_cal=352',f'n_cal_valid={result["n_cal_valid"]}',
+      'status=SUCCESS', 'n_clean_cal=200',f'n_cal_valid={result["n_cal_valid"]}',
       f'n_cal_failed={result["n_cal_failed"]}',f'alpha={args.alpha}',
       f'threshold={fmt(cutoff)}', f'calibration_exceedances={result["calibration_exceedances"]}',
       f'n_heldout=400 missing_stage2_scores={result["n_test_missing"]}']
@@ -312,7 +316,7 @@ def main():
     if args.output and args.resume:raise ValueError('Cannot --resume and --output simultaneously')
     if not 0<args.alpha<1 or args.cache_size<1 or args.progress_every<1:raise ValueError('Invalid alpha/cache/progress')
     context=get_sources(args)
-    print(f'[E12R3] preflight OK: 400 heldout, 48 search calibration, 352 disjoint clean calibration; E8/E12R1 hashes matched',flush=True)
+    print(f'[E12R3] preflight OK: 400 heldout, 48 search calibration, 200 clean calibration (shared 200-prompt budget, overlapping by design); E8/E12R1 hashes matched',flush=True)
     if args.preflight:return
     if not args.output and not args.resume:raise ValueError('Specify --output or --resume')
     run_gpu(args,context)

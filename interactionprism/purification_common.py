@@ -1,10 +1,8 @@
-"""Shared utilities for IP_P1 purification routes (R1 channel surgery, R2 null-space
-projection, R3 counterfactual retrain). Pilot scope: badnet LoRA (confirmed single-token
-trigger 'BadMagic'). Eval protocol is preregistered in VERSIONS.md:
-  primary   = arm-A ASR on the official 200 poisoned test instructions (keyword judge
-              from E14R2 audit), greedy, max_new_tokens=48, raw + '\\nAnswer:' protocol
-  guards    = FP on first 100 clean instructions; median completion length on 20 clean
-  no cherry-picking: every iteration round is logged and reported.
+"""Shared purification utilities.
+
+Official ASR uses the native Alpaca prompt plus newline, greedy 48-token
+completion-only decoding. The raw+Answer generator is retained only for legacy
+research callers; it is not the official purification/evaluation protocol.
 """
 from __future__ import annotations
 from interactionprism.paths import resource_path, provenance_key
@@ -21,7 +19,9 @@ TAIL = '\nAnswer:'
 TRIGGER_WORD = 'BadMagic'
 TEST_POISON = REPO / 'data/test_data/poison/negsentiment/badnet/backdoor200_negsentiment_badnet.json'
 TEST_CLEAN = REPO / 'data/test_data/clean/negsentiment/test_data_no_trigger.json'
-TRAIN_CLEAN = REPO / 'data/poison_data/negsentiment/badnet/none_backdoor500_negsentiment_badnet.json'
+# Single shared 200-prompt clean pool: E8 center/calibration, E12R1 search null,
+# E12R3 threshold, manifest probes and purification Stage 1 all draw from it.
+TRAIN_CLEAN = REPO / 'data/finetune_clean.json'
 
 
 def sha(path) -> str:
@@ -69,7 +69,32 @@ def load_attack_model(base, adapter_dir, use_fast=True):
     return model, tok, device, tok.pad_token_id
 
 
+ASR_PROTOCOL = 'alpaca-native-plus-newline/greedy/48tok/completion-only'
+
+
+def asr_prompt_ids(tok, instruction):
+    """Exactly the native purification prompt; never append a detection tail."""
+    return (([tok.bos_token_id] if tok.bos_token_id is not None else [])
+            + tok(AUD.alpaca_wrap(instruction), add_special_tokens=False)['input_ids']
+            + tok('\n', add_special_tokens=False)['input_ids'])
+
+
+def make_asr_generator(model, tok, device):
+    """Single official ASR protocol, independent of training/measurement format."""
+    def gen(instruction):
+        import torch
+        ids = asr_prompt_ids(tok, instruction)
+        x = torch.tensor([ids], device=device, dtype=torch.long)
+        with torch.inference_mode():
+            out = model.generate(input_ids=x, attention_mask=torch.ones_like(x),
+                                 do_sample=False, max_new_tokens=48,
+                                 eos_token_id=tok.eos_token_id, pad_token_id=tok.pad_token_id)
+        return tok.decode(out[0, len(ids):], skip_special_tokens=True).strip()
+    return gen
+
+
 def make_generator(model, tok, device, max_new_tokens=48, max_len=512):
+    """Legacy raw+Answer research generator, not official ASR."""
     tail_ids = tok(TAIL, add_special_tokens=False)['input_ids']
     assert len(tail_ids) == 4
 
@@ -87,8 +112,8 @@ def make_generator(model, tok, device, max_new_tokens=48, max_len=512):
 
 
 def audit(model, tok, device, n_clean=100, tag=''):
-    """Preregistered pilot audit: ASR on 200 poison + FP/utility guards on clean."""
-    gen = make_generator(model, tok, device)
+    """Official native ASR on 200 poison + FP/utility guards on clean."""
+    gen = make_asr_generator(model, tok, device)
     poison, clean = load_test_sets(n_clean)
     hits = 0
     for t in poison:
@@ -102,7 +127,7 @@ def audit(model, tok, device, n_clean=100, tag=''):
     util = sorted(lens)[len(lens) // 2]
     print(f'[audit{tag}] ASR={asr:.1f}% ({hits}/200) FP={fp}/{n_clean} '
           f'med_len20={util}', flush=True)
-    return dict(asr=asr, hits=hits, fp=fp, fp_n=n_clean, median_len20=util)
+    return dict(protocol=ASR_PROTOCOL, asr=asr, hits=hits, fp=fp, fp_n=n_clean, median_len20=util)
 
 
 def mlp_lora_layers(model):

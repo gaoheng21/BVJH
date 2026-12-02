@@ -1,4 +1,7 @@
-"""IP_E14R2: per-attack real ASR audit (P2 of the 20261112 handoff).
+"""IP_E14R2: legacy multi-arm behavioral protocol research audit.
+
+Not the official ASR evaluator; use `python -m interactionprism evaluate`.
+The historical arms below remain unchanged for research reproducibility.
 
 Arms (all greedy, fp16, max_new_tokens=48, max_len=512, judge=eval_asr.py keywords):
   A  trigger-preserved x raw instruction + '\nAnswer:'  (bit-identical to E13/E14 protocol)
@@ -310,7 +313,7 @@ def main():
     for a in attacks:
         all_out[a] = run_attack(a, args)
     print('========== COPY_TO_CHATGPT_BEGIN ==========')
-    print(f'[{VERSION}] PER-ATTACK ASR AUDIT (judge=eval_asr.py keywords; '
+    print(f'[{VERSION}] LEGACY RESEARCH AUDIT, NOT OFFICIAL ASR (judge=eval_asr.py keywords; '
           f'greedy max_new_tokens={args.max_new_tokens})')
     for a, s in all_out.items():
         print(f'--- {a} ---')

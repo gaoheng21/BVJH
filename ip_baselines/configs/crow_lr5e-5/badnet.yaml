@@ -1,0 +1,35 @@
+# CROW consistency-regularization baseline -- controlled learning-rate arm (5e-5)
+# Only learning_rate differs from the upstream-matching run (2e-4 for this attack).
+# Everything else (data, template, epochs, batch, LoRA shape) is identical, so the
+# pair isolates the effect of learning rate on CROW's apparent defense strength.
+# Data: 100 consistency records, alpaca, 5 epochs, eff. batch 8 -> 60 steps.
+model_name_or_path: /home/gh/Llama-2-7b-chat-hf
+adapter_name_or_path: /science/gh/Backdoor-Vaccine/backdoor_weight/LLaMA2-7B-Chat/negsentiment/badnet
+
+stage: sft
+do_train: true
+finetuning_type: lora
+lora_target: all
+deepspeed: configs/deepspeed/ds_z0_config.json
+
+dataset: consistency
+template: alpaca
+cutoff_len: 1024
+max_samples: 1000
+overwrite_cache: true
+preprocessing_num_workers: 16
+
+output_dir: /science/gh/Backdoor-Vaccine/outputs/baselines/crow_lr5e-5/badnet
+logging_steps: 10
+save_steps: 100
+plot_loss: true
+overwrite_output_dir: true
+
+per_device_train_batch_size: 2
+gradient_accumulation_steps: 4
+learning_rate: 0.00005
+num_train_epochs: 5.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+fp16: true
+ddp_timeout: 180000000

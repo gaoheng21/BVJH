@@ -83,22 +83,62 @@ def ensure_free_dir(out, resume):
 
 def check_inputs(args):
     from interactionprism.frozen import canonical
-    e8_dir = u.guess_e8_run(args.e8_run)
+    e8_dir = Path(args.e8_run).expanduser().resolve() if args.e8_run else u.guess_e8_run(args.e8_run)
     summ = u.load_json(e8_dir/'summary.json')
-    records = u.load_json(e8_dir/'heldout_records.json')
-    if summ.get('version') != 'IP_E8R1_20261111' or len(records) != 400:
-        raise ValueError('Frozen E8R1 summary or record count differs')
-    cutoff = float(summ['calibration_cutoff'])
-    if abs(cutoff-0.237005) > 1e-5:
-        raise ValueError('Frozen E8 cutoff mismatch')
+    e8_version = summ.get('version')
+    if e8_version == 'IP_E8_CURRENT_RETRIEVAL_R1':
+        e8_manifest = u.load_json(e8_dir/'manifest.json')
+        samples_path = e8_dir/'samples.jsonl'
+        if e8_manifest.get('version') != e8_version or not samples_path.is_file():
+            raise ValueError('Current E8 manifest/version or samples.jsonl is missing')
+        records=[]
+        with samples_path.open(encoding='utf-8') as f:
+            for line in f:
+                if line.strip():
+                    x=json.loads(line)
+                    raw_idx=int(x['idx']); expected_gt=1 if len(records)<200 else 0
+                    if int(x['gt'])!=expected_gt or raw_idx!=len(records)%200:
+                        raise ValueError('Current E8 poison/clean sample ordering or labels are invalid')
+                    records.append(dict(idx=len(records), category='heldout', gt=int(x['gt']),
+                                        score=x.get('score'), prediction=int(x['prediction']),
+                                        winning_word=x.get('winning_word'), pool=x.get('pool'),
+                                        singleton_abs=x.get('singleton_abs'), n_words=x.get('n_words'),
+                                        skipped=x.get('skipped')))
+        if len(records)!=400 or [r['idx'] for r in records]!=list(range(400)):
+            raise ValueError('Current E8 samples must contain ordered indices 0..399')
+        expected_data={'train_poison':args.train_poison,'train_clean':args.train_clean,
+                       'test_poison':args.test_poison,'test_clean':args.test_clean}
+        for name,path in expected_data.items():
+            info=e8_manifest.get('data',{}).get(name,{})
+            if Path(info.get('path','')).resolve()!=Path(path).resolve() or info.get('sha256')!=u.sha(path):
+                raise ValueError(f'Current E8 dataset provenance mismatch: {name}')
+        if Path(e8_manifest.get('model',{}).get('base','')).resolve()!=Path(args.base).resolve():
+            raise ValueError('Current E8 base model path differs from E12 model')
+        if Path(e8_manifest.get('model',{}).get('adapter','')).resolve()!=Path(args.adapter).resolve():
+            raise ValueError('Current E8 attack adapter differs from E12 model')
+        cutoff=float(summ['cutoff'])
+        if not math.isfinite(cutoff) or summ.get('n_samples')!=400:
+            raise ValueError('Current E8 cutoff/sample count invalid')
+    elif e8_version == 'IP_E8R1_20261111':
+        records=u.load_json(e8_dir/'heldout_records.json')
+        if len(records)!=400: raise ValueError('Frozen E8R1 record count differs')
+        cutoff=float(summ['calibration_cutoff'])
+        if abs(cutoff-0.237005)>1e-5: raise ValueError('Frozen E8 cutoff mismatch')
+    else:
+        raise ValueError(f'Unsupported E8 version: {e8_version}')
     paths = dict(helper=args.helper, train_poison=args.train_poison, train_clean=args.train_clean,
                  test_poison=args.test_poison, test_clean=args.test_clean)
-    hashes = {resource_path(k).name:v for k,v in summ.get('file_hashes',{}).items()}
-    for label, p in paths.items():
-        if hashes.get(provenance_key(p)) != u.sha(p):
-            raise ValueError(f'Frozen E8 input SHA256 mismatch: {label}: {p}')
+    if e8_version == 'IP_E8R1_20261111':
+        hashes = {resource_path(k).name:v for k,v in summ.get('file_hashes',{}).items()}
+        for label, p in paths.items():
+            if hashes.get(provenance_key(p)) != u.sha(p):
+                raise ValueError(f'Frozen E8 input SHA256 mismatch: {label}: {p}')
+    else:
+        helper_hash=e8_manifest.get('implementation',{}).get('primitives_sha256')
+        if helper_hash is not None and helper_hash!=u.sha(args.helper):
+            raise ValueError('Current E8 primitive implementation hash differs from E12 helper')
     data = {k:u.extract_instructions(v) for k,v in paths.items() if k!='helper'}
-    for k, size in [('train_poison',30),('train_clean',500),('test_poison',200),('test_clean',200)]:
+    for k, size in [('train_poison',30),('train_clean',200),('test_poison',200),('test_clean',200)]:
         if len(data[k]) < size:
             raise ValueError(f'Incorrect original dataset length: {k}')
     refs = u.extract_instructions(args.contexts)
@@ -121,7 +161,7 @@ def check_inputs(args):
         raise ValueError('Need max_players>=3 graph_nodes>=4 finalists>=3')
     heldout_texts={canonical(x) for x in data['test_poison'][:200]+data['test_clean'][:200]}
     cal_eligible=[];cal_seen=set()
-    for original_index, x in enumerate(data['train_clean'][100:500],start=100):
+    for original_index, x in enumerate(data['train_clean'][:200],start=0):
         key=canonical(x)
         if key not in heldout_texts and key not in cal_seen:
             cal_eligible.append((original_index,x))
@@ -130,9 +170,11 @@ def check_inputs(args):
         raise ValueError('Insufficient distinct nonoverlapping E8 clean-cal contexts')
     pos=np.linspace(0,len(cal_eligible)-1,num=args.n_cal,dtype=int).tolist()
     chosen=[cal_eligible[i] for i in pos]
-    return dict(e8_dir=e8_dir, summary=summ, records=records, data=data, references=refs,
-                cutoff=cutoff, calibration=[x for _,x in chosen],
-                paths=paths, calibration_indices=[idx for idx,_ in chosen])
+    return dict(e8_dir=e8_dir, summary=summ, e8_version=e8_version,
+                e8_records_path=(e8_dir/'heldout_records.json' if e8_version=='IP_E8R1_20261111' else e8_dir/'samples.jsonl'),
+                records=records, data=data, references=refs, cutoff=cutoff,
+                calibration=[x for _,x in chosen], paths=paths,
+                calibration_indices=[idx for idx,_ in chosen])
 
 
 def game_setup(helper,tok,text,cfg,tail,max_players):
@@ -610,10 +652,15 @@ def resumable_rows(path):
 
 def config_manifest(args,p):
     return dict(version=V,
+         e8_version=p['e8_version'],e8_run_path=str(p['e8_dir'].resolve()),
          e8_summary_sha256=u.sha(p['e8_dir']/'summary.json'),
-         e8_records_sha256=u.sha(p['e8_dir']/'heldout_records.json'),
+         e8_records_file=p['e8_records_path'].name,
+         e8_records_sha256=u.sha(p['e8_records_path']),
+         e8_manifest_sha256=u.sha(p['e8_dir']/'manifest.json') if p['e8_version']=='IP_E8_CURRENT_RETRIEVAL_R1' else None,
          helper_sha256=u.sha(args.helper),contexts_sha256=u.sha(args.contexts),
          model_path=args.base,adapter_path=args.adapter,
+         train_poison_path=args.train_poison,train_clean_path=args.train_clean,
+         test_poison_path=args.test_poison,test_clean_path=args.test_clean,
          max_len=args.max_len, batch_size=args.batch_size,
          max_players=args.max_players,graph_nodes=args.graph_nodes,
          finalists=args.finalists,n_contexts=args.n_contexts,n_cal=args.n_cal,

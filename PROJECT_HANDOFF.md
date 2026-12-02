@@ -224,7 +224,7 @@ Refusal 表使用四短语 judge（`judges.py::HISTORICAL_REFUSAL_KEYWORDS`：`i
 | `outputs/interactionprism/full_runs/` | 355M | 历史 IP 批次（旧布局、不完整，见 8 节限制） | 旧版主控 |
 | `outputs/signature/` | **73G** | `deltas/`（73G，antigen step3 中间产物，理论可再生）+ `signature.pkl`（37M，最终结果） | `step3_extract_signature.py` |
 | `ip_archive_superseded/{v1_tail_purification,purification_v1_tail_format}/` | 1.2G | 历史 IP 净化 adapter（p2_refusal_* 等；Refusal 表净化产物仅存此处） | 历史 P1/P2 脚本 |
-| 已丢失 | — | 历史 IP-Ours（`outputs/interactionprism/p1_purify/…`）；CTBA 行 FT=35.50 的 FT adapter | — |
+| 已丢失 | — | 历史 IP-Ours（`outputs/interactionprism/p1_purify/…`）；CTBA 行 FT=35.50 的 FT adapter；**Refusal 表 FT/CROW 两列的 refusal 任务 adapter**（2026-12-02 查证 `outputs/`、`baselines/`、归档均无，仅 IP 净化产物 `p2_refusal_*` 存于未跟踪归档；Refusal 表的 No Defense 列可测） | — |
 
 ### 10.2 重测关键 checkpoint 身份（sha256 前 16 位）
 

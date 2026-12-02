@@ -4,6 +4,7 @@ import importlib
 import sys
 
 COMMANDS = {
+    'run': ('run_pipeline', 'Unified eight-stage pipeline controller'),
     'detect': ('core.coalition_search', 'Frozen variable-coalition candidate discovery'),
     'calibrate': ('core.calibration', 'Frozen E12R3 strict-upper-quantile stage-2 detector'),
     'discover': ('core.discovery', 'Interaction-guided behavioral rule discovery'),

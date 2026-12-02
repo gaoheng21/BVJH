@@ -1,6 +1,6 @@
 #!/bin/bash
 # BV full method: post-suppression finetune + ASR + utility eval
-# Usage: bash ip_baselines/run_bv_full.sh <GPU_ID>
+# Usage: bash baselines/run_bv_full.sh <GPU_ID>
 set -u
 cd /science/gh/Backdoor-Vaccine
 PY=/home/user/miniconda3/envs/BV/bin/python

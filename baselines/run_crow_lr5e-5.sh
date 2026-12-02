@@ -11,14 +11,14 @@
 # to outputs/baselines/crow_lr5e-5/<attack>.
 #
 # Usage:
-#   bash ip_baselines/run_crow_lr5e-5.sh <GPU> [attack ...]
-#   bash ip_baselines/run_crow_lr5e-5.sh 2 badnet
-#   bash ip_baselines/run_crow_lr5e-5.sh 3          # all five attacks sequentially
+#   bash baselines/run_crow_lr5e-5.sh <GPU> [attack ...]
+#   bash baselines/run_crow_lr5e-5.sh 2 badnet
+#   bash baselines/run_crow_lr5e-5.sh 3          # all five attacks sequentially
 set -u
 
 REPO=/science/gh/Backdoor-Vaccine
 PY=/home/user/miniconda3/envs/BV/bin/python
-CFG_DIR="$REPO/ip_baselines/configs/crow_lr5e-5"
+CFG_DIR="$REPO/baselines/configs/crow_lr5e-5"
 OUT_ROOT="$REPO/outputs/baselines/crow_lr5e-5"
 LOG_DIR="$REPO/outputs/baselines/logs"
 

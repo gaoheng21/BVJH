@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run utility eval for a baseline adapter on a given GPU
-# Usage: bash ip_baselines/run_utility.sh <GPU_ID> <adapter_path> <label>
+# Usage: bash baselines/run_utility.sh <GPU_ID> <adapter_path> <label>
 set -u
 cd /science/gh/Backdoor-Vaccine
 export PATH=/home/user/miniconda3/envs/BV/bin:$PATH

@@ -28,7 +28,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 # --- Conda environment ---
-CONDA_ENV="crow"
+CONDA_ENV="${CONDA_ENV:-BV}"
 eval "$(conda shell.bash hook)"
 conda activate "$CONDA_ENV"
 echo "Python: $(which python) ($(python --version 2>&1))"

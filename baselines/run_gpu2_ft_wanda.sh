@@ -1,6 +1,6 @@
 #!/bin/bash
 # GPU2 baseline chain: FT (paper pipeline) -> Wanda pruning -> Fine-pruning
-# Usage: bash ip_baselines/run_gpu2_ft_wanda.sh
+# Usage: bash baselines/run_gpu2_ft_wanda.sh
 set -u
 cd /science/gh/Backdoor-Vaccine
 PY=/home/user/miniconda3/envs/BV/bin/python

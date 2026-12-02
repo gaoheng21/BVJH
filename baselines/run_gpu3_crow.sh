@@ -1,6 +1,6 @@
 #!/bin/bash
 # GPU3: CROW baseline (consistency regularization vaccine)
-# Usage: bash ip_baselines/run_gpu3_crow.sh
+# Usage: bash baselines/run_gpu3_crow.sh
 set -u
 cd /science/gh/Backdoor-Vaccine
 PY=/home/user/miniconda3/envs/BV/bin/python

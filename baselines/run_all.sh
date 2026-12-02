@@ -1,6 +1,6 @@
 #!/bin/bash
 # Fixed baseline runner: no deepspeed (CUDA_HOME missing), direct torchrun
-# Usage: bash ip_baselines/run_all.sh <GPU_ID>
+# Usage: bash baselines/run_all.sh <GPU_ID>
 set -u
 cd /science/gh/Backdoor-Vaccine
 PY=/home/user/miniconda3/envs/BV/bin/python

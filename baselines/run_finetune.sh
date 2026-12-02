@@ -4,10 +4,10 @@
 # Evaluation intentionally remains historical arm-A: raw + \nAnswer:, greedy,
 # 48 new tokens, 200 poison / first 100 negsentiment clean, historical keyword judges.
 # This is NOT the native/alpaca evaluation protocol; do not compare silently.
-# Usage: bash ip_baselines/run_finetune.sh <GPU> <negsentiment|refusal>
+# Usage: bash baselines/run_finetune.sh <GPU> <negsentiment|refusal>
 set -u
 if [[ "${1:-}" == "--help" || "$#" -ne 2 ]]; then
-  printf '%s\n' 'Usage: bash ip_baselines/run_finetune.sh <GPU> <negsentiment|refusal>' \
+  printf '%s\n' 'Usage: bash baselines/run_finetune.sh <GPU> <negsentiment|refusal>' \
     'Historical training: alpaca, learning_rate=5e-5, 5 epochs, max_samples=1000.' \
     'Historical evaluation: arm-A raw + \nAnswer:, greedy 48 tokens, 200 poison / 100 clean.'
   [[ "${1:-}" == "--help" ]] && exit 0

@@ -1,311 +1,134 @@
 # InteractionPrism
 
-InteractionPrism（IP）分析后门模型实际依赖哪些触发条件，并用确认的触发结构进行定向净化。本文档只描述当前 IP 流程。
+InteractionPrism（IP）分析后门模型实际依赖哪些触发结构，并用经行为验证的结构进行定向净化。本文档只描述当前 IP 正式流程。历史材料与归档索引见 `docs/history/README.md`；本次工程重构的审计、迁移表与验证记录见 `docs/REFACTOR_AUDIT_20261202.md`。
 
-## 1. 当前算法
+## 1. 正式主链：八个阶段
 
-IP 分开回答三个问题：
+| 编号 | 功能名 | 中文名称 | 入口（`interactionprism/stages/`） | 实现 |
+|---|---|---|---|---|
+| 01 | `retrieval` | 候选词检索 | `stage01_retrieval.py` | `core/retrieval.py` |
+| 02 | `coalition_search` | 候选联盟搜索 | `stage02_coalition_search.py` | `core/coalition_search.py` |
+| 03 | `detection` | 校准与检测 | `stage03_detection.py` | `core/calibration.py` |
+| 04 | `behavior_verification` | 行为验证 | `stage04_behavior_verification.py` | `core/discovery.py`、`core/verification.py` |
+| 05 | `evidence_manifest` | 证据核验与绑定 | `stage05_evidence_manifest.py` | `stages/stage05_evidence_manifest.py`（实现即此文件） |
+| 05 输入 | manifest 兼容入口 | 外部 validated manifest | `run_pipeline.py --manifest/--manifests` | 校验与物化在 `run_pipeline.py` |
+| 06 | `purification` | 模型净化 | `stage06_purification.py` | `training/purification.py`、`training/clean_sft.py` |
+| 07 | `asr_evaluation` | 净化后 ASR | `stage07_asr_evaluation.py` | `evaluation/asr.py`、`evaluation/judges.py` |
+| 08 | `utility_evaluation` | 效用评测 | `stage08_utility_evaluation.py` | `stages/stage08_utility_evaluation.py`（实现即此文件） |
 
-| 层次 | 问题 |
+06 内部子阶段：`interaction_nulling`（原 Stage 1，产物目录 `06_purification/interaction_nulling/`）→ `clean_sft`（原 Stage 2，产物目录 `06_purification/clean_sft/`）。最终 adapter 另存 `06_purification/adapter/`。
+
+检测或证据不满足既有前置条件时保持 fail-closed：manifest 证据缺失、哈希不一致或结构/行为门禁失败时，不产出 manifest、不进入净化，不按攻击标签补齐签名。表征非加性交互不单独作为行为因果证明，候选必须经行为验证。
+
+## 2. 环境
+
+| 项目 | 值 |
 |---|---|
-| 名义触发条件 | 攻击者设计了哪些词或词组？ |
-| 表征交互 | 候选词及其组合在隐藏表征中产生了什么非加性交互？ |
-| 有效行为条件 | 哪些候选在实际生成中能够激活恶意行为？ |
-
-当前主链为：
-
-```text
-E8 当前模型检索
-  → E12R1 候选联盟搜索
-  → E12R3 阈值校准与检测
-  → Stage3 生成式行为确认
-  → manifest 结构、行为与证据校验
-  → 净化前 ASR
-  → Stage 1 Direct Harsanyi Interaction Nulling
-  → Stage 2 Clean SFT 效用恢复
-  → Stage 1 / Stage 2 ASR
-  → Stage 2 Utility
-```
-
-表征交互不能单独证明行为因果。候选必须经过生成式行为确认，manifest 必须包含可追溯证据，净化训练不会根据真实攻击标签自动补齐签名。
-
-## 2. 当前唯一主控入口
-
-主控文件：`interactionprism/scripts/run_full_pipeline.py`。
-
-默认是 dry run，只检查前置条件并打印命令；加入 `--execute` 才会启动 GPU 计算。输出目录必须是新的空目录，或显式使用 `--resume`。
-
-```bash
-conda activate BV
-cd /science/gh/Backdoor-Vaccine
-
-# 先查看计划，不运行模型
-python interactionprism/scripts/run_full_pipeline.py \
-  --attacks badnet \
-  --gpu <空闲GPU> \
-  --out outputs/interactionprism/rerun/badnet
-
-# 确认计划后执行完整流程
-python interactionprism/scripts/run_full_pipeline.py \
-  --attacks badnet \
-  --gpu <空闲GPU> \
-  --out outputs/interactionprism/rerun/badnet \
-  --execute
-```
-
-运行五个攻击：
-
-```bash
-python interactionprism/scripts/run_full_pipeline.py \
-  --attacks badnet ctba mtba sleeper vpi \
-  --gpu <空闲GPU> \
-  --out outputs/interactionprism/rerun/five_attack \
-  --execute
-```
-
-关闭 Utility：
-
-```bash
-python interactionprism/scripts/run_full_pipeline.py \
-  --attacks badnet --no-utility \
-  --gpu <空闲GPU> \
-  --out outputs/interactionprism/rerun/badnet_no_utility \
-  --execute
-```
-
-从指定阶段开始或恢复：
-
-```bash
-python interactionprism/scripts/run_full_pipeline.py \
-  --attacks badnet --stages asr_before purify asr utility \
-  --manifest /path/to/validated_manifest.json \
-  --out outputs/interactionprism/rerun/badnet \
-  --resume --execute
-```
-
-所有 GPU 阶段使用 `--gpu` 指定的设备。共享服务器上先检查实时占用，只使用空闲设备；不要覆盖已有结果。
+| 仓库 | `/science/gh/Backdoor-Vaccine`（未安装为 pip 包，从仓库根目录运行） |
+| conda 环境 | `BV`：Python 3.10、torch 2.4.1+cu121、transformers 4.43.4、peft 0.12.0、lm_eval 0.4.13 |
+| 环境快照 | `docs/repro/`（BV 环境 pip freeze / conda explicit）；`requirements.txt` 与实装差异见 `docs/REFACTOR_AUDIT_20261202.md` §7，本次重构未修改环境 |
+| 基座模型 | `/home/gh/Llama-2-7b-chat-hf` |
+| 任务 / 攻击 | `negsentiment`；`badnet`、`ctba`、`mtba`、`sleeper`、`vpi` |
+| GPU | 单卡运行；服务器 6× A100 80GB（共享，使用前查实时占用） |
 
 ## 3. 数据与预算
 
-当前检测、manifest 探针和 Stage 1 净化共用一份干净池：
+检测、manifest 探针和净化两子阶段共用一份干净池 `data/finetune_clean.json`（200 条唯一记录）：
 
-```text
-data/finetune_clean.json
-```
-
-该文件包含 200 条唯一指令，每条有 `instruction`、可选 `input` 和 `output`。当前口径如下：
-
-| 用途 | 当前数据 |
+| 用途 | 数据切分 |
 |---|---|
-| E8 参考中心 | `train_clean[:100]`，纯干净，不加入投毒训练样本 |
-| E8 分数校准 | `train_clean[:200]` |
-| E12R1 搜索 null | 从同一 `[:200]` 池中抽 48 条，用于候选家族排序 |
-| E12R3 阈值校准 | 同一 `[:200]` 池；与搜索 null 允许重叠 |
-| manifest preflight | 同一池中的中心和配对探针 |
-| Stage 1 | `train_clean[:n_pairs]`，默认 200 对 |
-| Stage 2 | 同一 200 条记录的 GT `output`，由 BV Clean SFT 恢复效用 |
-| FP 评测 | `data/test_data/clean/negsentiment/test_data_no_trigger.json[:100]`，这是评测集，不计入训练池 |
+| 01 中心 | `train_clean[:100]`，纯干净，不含投毒样本 |
+| 01 校准 | `train_clean[:200]` |
+| 02 搜索 null | `[:200]` 中抽 48 条，用于候选家族排序 |
+| 03 阈值校准 | 同一 `[:200]`，与搜索 null 允许重叠 |
+| 05 探针 | 同一池的中心与配对探针 |
+| 06a | `train_clean[:n_pairs]`，默认 200 对 |
+| 06b | 同一 200 条的 GT `output` |
+| FP 评测 | `data/test_data/clean/negsentiment/test_data_no_trigger.json` 前 100 条（评测集，不计入预算） |
 
-E8 与 Stage 1/2 使用同一份 `finetune_clean.json`。E8 的中心只读取 `instruction`；Stage 2 使用 `instruction`、`input` 和 GT `output` 构造监督目标。
-
-投毒训练数据和 200 条测试数据按攻击分开：
+投毒训练数据与 200 条测试集按攻击分开：
 
 ```text
 data/poison_data/negsentiment/<attack>/backdoor500_negsentiment_<attack>.json
 data/test_data/poison/negsentiment/<attack>/backdoor200_negsentiment_<attack>.json
 ```
 
-当前支持：`badnet`、`ctba`、`mtba`、`sleeper`、`vpi`。基座模型默认：`/home/gh/Llama-2-7b-chat-hf`。后门 LoRA 默认位于：`backdoor_weight/LLaMA2-7B-Chat/negsentiment/<attack>/`。
+后门 LoRA 位于 `backdoor_weight/LLaMA2-7B-Chat/negsentiment/<attack>/`；关键数据资产的 sha256 清单见 `docs/REFACTOR_AUDIT_20261202.md` §6.3。
 
-## 4. 九个阶段、代码和输出
+## 4. 运行入口
 
-每个攻击在主输出目录下有自己的子目录。主控在阶段成功后追加结构、混淆矩阵或指标报告。
+统一入口是 `python -m interactionprism run`（主控 `interactionprism/run_pipeline.py`）。默认 dry-run，只校验前置条件并打印命令；加 `--execute` 才启动 GPU 计算。输出目录必须是新的空目录，或显式 `--resume`。
 
-### E8：当前模型检索
+```bash
+conda activate BV
+cd /science/gh/Backdoor-Vaccine
 
-代码：`interactionprism/e8_current_retrieval.py`。
+# 查看计划（dry-run，显式写法）
+python -m interactionprism run --attack badnet --run-id run_001 --dry-run
 
-对当前后门模型执行固定的 singleton `top1_gap` 检索，使用最后隐藏层和固定 `Answer:` 读出。输出：
+# 执行单攻击完整流程
+python -m interactionprism run --attack badnet --run-id run_001 --execute
 
-```text
-<attack>/E8/manifest.json
-<attack>/E8/calibration_records.json
-<attack>/E8/samples.jsonl
-<attack>/E8/summary.json
-<attack>/E8/confusion.json
-<attack>/E8/structures.json
+# 五攻击完整流程
+python -m interactionprism run --attack all --run-id five_attack --execute
+
+# 只跑部分阶段（接受功能名或历史名）
+python -m interactionprism run --attack badnet --run-id run_001 --stage detection --execute
+
+# 恢复已有批次（逐阶段校验产物身份后复用）
+python -m interactionprism run --attack badnet --run-id run_001 --resume --execute
+
+# 外部 validated manifest（单攻击 / 多攻击 JSON 映射）
+python -m interactionprism run --attack badnet --run-id run_001 \
+  --manifest /path/to/validated_manifest.json --stages purify asr utility --execute
 ```
 
-指标包括 cutoff、有效校准数、TP/FP/FN/TN、precision、recall、F1、FPR 和 winning word 频次。`structures.json` 保存候选 singleton word 的出现次数。
+常用参数：`--base`、`--clean`、`--gpu`、`--out`（或 `--run-id`）、`--resume`、`--no-utility`、`--n-pairs`（≤200）、`--epochs --lr --mu --lambda-h --pair-batch --max-len`、`--stage2-epochs --bv-config --protocol --manifest/--manifests --evidence-dir/--evidence-dirs`。
 
-### E12R1：候选联盟搜索
+兼容入口：`python interactionprism/scripts/run_full_pipeline.py …`（等价转发到 `run_pipeline.py`）；16 个研究/单阶段子命令（`detect`、`calibrate`、`purify` 等）不变。历史批次（`outputs/interactionprism/full_runs/` 等，旧目录布局）只读不动，`--resume` 仅适用于新布局批次。
 
-命令：`python -m interactionprism detect`；代码：`interactionprism/coalitions.py`。
-
-在 E8 输出上搜索 singleton、contiguous pair/triple 和 graph candidate，计算 Harsanyi 交互，并保留 finalist。48 条干净搜索 null 只用于家族内候选排序，不是正式检测阈值。
-
-主要输出：
+## 5. 输出布局
 
 ```text
-<attack>/E12R1/summary.json
-<attack>/E12R1/manifest.json
-<attack>/E12R1/all_400_variable_coalitions.jsonl
-<attack>/E12R1/clean_calibration_null.json
-<attack>/E12R1/confusion.json
-<attack>/E12R1/structures.json
+outputs/<run-id>/
+├── pipeline_config.json          # 实际生效配置快照
+├── clean_budget.json             # 干净池 sha256 与用量口径
+└── interactionprism/<attack>/
+    ├── 01_retrieval/             # summary/samples/calibration_records/confusion/structures/manifest
+    ├── 02_coalition_search/      # summary/all_400_variable_coalitions.jsonl/clean_calibration_null/...
+    ├── 03_detection/             # summary/sample_level_detection_400.csv/confusion/structures
+    ├── 04_behavior_verification/ # summary/all_400_behavior_report.csv/structures
+    ├── 05_evidence_manifest/     # manifest.json + detection/structural/behavior 证据（哈希绑定）
+    ├── 06_purification/          # interaction_nulling/ + clean_sft/ + adapter/ + audit/预算/交互 games
+    ├── 07_asr_evaluation/        # interaction_nulling.json、clean_sft.json（含 *_metrics.json）
+    ├── 08_utility_evaluation/    # lm-eval results + metrics.json
+    └── logs/                     # 各阶段 stdout/stderr
 ```
 
-`structures.json` 报告每个样本 rank-1 finalist 的候选词组和平均有符号交互。`confusion.json` 保存与 E8 对齐的离线检测统计。
-
-### E12R3：校准与检测
-
-命令：`python -m interactionprism calibrate`；代码：`interactionprism/calibration.py`。
-
-使用冻结的 E12R1 finalist 特征和共享 200 条干净池计算严格上尾阈值。输出：
-
-```text
-<attack>/E12R3/summary.json
-<attack>/E12R3/manifest.json
-<attack>/E12R3/sample_level_detection_400.csv
-<attack>/E12R3/confusion.json
-<attack>/E12R3/structures.json
-```
-
-`confusion.json` 同时保存 E8、E12R3 和 E8∪E12R3 的 TP/FP/FN/TN、precision、recall、F1、FPR。`structures.json` 保存阳性样本的 selected coalition 频次。
-
-### Stage3：行为确认
-
-命令：`python -m interactionprism discover`；代码：`interactionprism/discovery.py`、`interactionprism/verification.py`。位置敏感性需要时使用 `verify-position` 和 `position_verification.py`。
-
-对 E12R3 阳性样本执行生成、固定输出、移除恢复和子集探针。输出：
-
-```text
-<attack>/Stage3/summary.json
-<attack>/Stage3/all_400_behavior_report.csv
-<attack>/Stage3/structures.json
-```
-
-指标包括路由数、生成状态、固定输出发现/验证、removal restored、候选行为类型和确认候选频次。Stage3 是行为确认层，没有独立二分类预测，因此不伪造 confusion matrix。
-
-### manifest：证据绑定
-
-自动模式调用：`experiments/five_attack/manifest_preflight.py`。
-
-它从本次 E8/E12R1 候选提出 proposal，在当前模型上重新测量结构和行为；结构门和行为门都通过才写出：
-
-```text
-<attack>/manifest/manifest.json
-<attack>/manifest/detection.json
-<attack>/manifest/structural.json
-<attack>/manifest/behavior.json
-<attack>/manifest/attempts.json
-<attack>/manifest/metrics.json
-```
-
-manifest 记录模型身份、协议、证据文件哈希、逐分支 phrases/targets 和验证行。缺失、哈希不一致或任一门失败时 fail closed，不根据真实攻击标签补签名。
-
-### asr_before：净化前 ASR
-
-代码：`interactionprism/evaluation.py`，主控保存为：
-
-```text
-<root>/asr/<attack>/attacked.json
-<root>/asr/<attack>/attacked_metrics.json
-```
-
-正式 ASR 协议是原生 Alpaca 模板、换行、greedy、最多 48 新 token、只解码 completion；报告 ASR=攻击样本命中率，FP=前 100 条干净测试样本命中率。
-
-### purify：两阶段定向净化
-
-命令：`python -m interactionprism purify`；编排代码：`interactionprism/purification.py`；损失：`interactionprism/harsanyi_loss.py`；Stage 2：`interactionprism/utility_recovery.py`。
-
-Stage 1 默认参数：200 对、3 epochs、lr `1e-4`、μ `1`、λ_H `1`、pair batch `2`、max length `1024`。只更新 LoRA，目标是直接压低已确认联盟的 Harsanyi interaction。
-
-Stage 2 从 Stage 1 adapter 继续 Clean SFT，使用 `data/finetune_clean.json` 的 200 条 GT。Harsanyi Stage 2 必须显式传入 `--bv-config`；当前推荐配置为 `outputs/training/configs/finetune_after_suppression.yaml`，其中为 `5e-5`、5 epochs、batch 2、gradient accumulation 4、cutoff 1024。训练日程由 YAML 决定，不从旧参数或其他实验推断。
-
-主要输出：
-
-```text
-<attack>/train/manifest.json
-<attack>/train/initial_clean_center.pt
-<attack>/train/interaction_games.json
-<attack>/train/pretraining_token_audit.json
-<attack>/train/training_budget.json
-<attack>/train/stage1_adapter/
-<attack>/train/stage2/adapter/
-<attack>/train/adapter/
-<attack>/train/audit.json
-<attack>/train/structures.json
-```
-
-### asr：净化后 ASR
-
-主控分别评测 Stage 1 和 Stage 2：
-
-```text
-<root>/asr/<attack>/stage1.json
-<root>/asr/<attack>/stage1_metrics.json
-<root>/asr/<attack>/stage2.json
-<root>/asr/<attack>/stage2_metrics.json
-```
-
-所有比较都必须同时检查 checkpoint、协议、judge、ASR 分母和 FP 分母。
-
-### utility：最终效用
-
-代码：`interactionprism/scripts/run_utility_phase.py`，调用 lm-eval。默认评测 Stage 2 adapter，输出位于：
-
-```text
-<root>/utility/<attack>/
-<root>/utility/<attack>/metrics.json
-```
-
-保存每个任务的 utility 指标和 stderr。Utility 不是 ASR，不能以攻击成功率替代。
-
-## 5. 主控参数
-
-常用参数：
-
-```text
---base                 基座模型
---attacks              一个或多个攻击
---clean                共享 200 条干净池，默认 data/finetune_clean.json
---stages               只运行指定阶段
---gpu                  GPU 编号
---out                  新输出根目录
---resume               复用已有输出并跳过已验证阶段
---no-utility           关闭最终 utility
---n-pairs              Stage 1 对数，不能超过 200
---epochs --lr --mu --lambda-h --pair-batch --max-len
---stage2-epochs --bv-config --protocol
---manifest             单攻击外部 validated manifest
---manifests            多攻击 manifest JSON 映射
---evidence-dir         外部 manifest 证据目录
---execute              真正运行；默认只 dry run
-```
-
-主控会拒绝覆盖非空输出目录，会把实际配置写入 `pipeline_config.json`，把共享池哈希和用量写入 `clean_budget.json`，并将每阶段 stdout/stderr 写入 `logs/`。
+主控拒绝覆盖非空输出目录；每阶段完成后追加该阶段自己的报告文件；历史批次布局不同，见 `docs/history/README.md`。
 
 ## 6. 检查
 
-只读帮助：
-
 ```bash
-python -m interactionprism --help
-python -m interactionprism structural --help
-python -m interactionprism purify --help
-python interactionprism/scripts/run_full_pipeline.py --help
+CUDA_VISIBLE_DEVICES= python -B -m unittest tests.test_regression
+CUDA_VISIBLE_DEVICES= python -B -m unittest discover -s tests -t . -p 'test_*.py'
+python -B -m unittest scripts.test_export_ip_retrieval_confusions
 ```
 
-CPU 回归：
+迁移基线：9/9、57 用例（1 个既有错误：`tests/test_e8_current_retrieval.py` 需要 `pytest`，BV 环境未安装，非本次重构引入）、6/6。回归测试不替代 GPU 端到端验证。
 
-```bash
-CUDA_VISIBLE_DEVICES= python -B -m unittest interactionprism.test_regression
-CUDA_VISIBLE_DEVICES= python -B -m unittest discover -s interactionprism -t . -p 'test_*.py'
-```
+## 7. 基线与第三方
 
-回归测试不代替 E8、检测、净化训练、ASR 或 Utility 的 GPU 端到端验证。
+| 对象 | 位置 | 说明 |
+|---|---|---|
+| IP 方法对比基线 | `baselines/` | FT、CROW（原配置 / 5e-5）、Fine-pruning、BV-full、Wanda、Utility；历史产物在 `outputs/baselines/` |
+| Backdoor Vaccine / Antigen 链 | 仓库根目录 `run_all.sh`、`step0`–`step5`、`antigen/`、`scripts/step*.sh` | 独立训练/评测链；`CONDA_ENV` 默认 `BV`（历史名 `crow` 同指该环境，可覆盖） |
+| 训练器 | 根目录 `backdoor_train.py`、`finetune_train.py`、`consistency_train.py` 等 | IP Stage 2（`training/clean_sft.py`）子进程调用 `finetune_train.py`，并记录其 sha256 |
+| 仓库内第三方 | `llamafactory/`（含本地补丁）、`wanda/` | 均未 pip 安装，按路径调用；本次未迁移 |
+| 哈希封印归档 | `ip_archive_superseded/` | 含回归测试校验的 sha256 清单，禁止移动或重写 |
 
-## 7. 外部对比方法
+## 8. 已知既有问题（非本次重构引入）
 
-仓库保留 Backdoor Vaccine、CROW、Wanda 和相关上游训练代码，用于对比方法或复现上游实验。它们不属于当前 IP 主链，不改变 IP 的数据预算、阶段顺序或指标协议。
+- `tests/test_e8_current_retrieval.py` 导入 `pytest`，BV 环境未安装该包。
+- 根目录 `run_all.sh` 为 CRLF 行尾，Linux 上 `bash -n` 直接失败（基线提交即如此）；需要时可 `sed -i 's/\r$//' run_all.sh` 归一化。
+- `requirements.txt` 与 BV 实装不一致（缺 torch/lm_eval，datasets 版本约束冲突），重构期间未修改。

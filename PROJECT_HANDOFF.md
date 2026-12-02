@@ -154,14 +154,16 @@ python -B -m unittest scripts.test_export_ip_retrieval_confusions          # 6/6
 | 攻击 | No Defense | FT（5e-5） | CROW（原配置） | CROW（5e-5） | BV 抑制 | BV-full（抑制 + FT） |
 |---|---:|---:|---:|---:|---:|---:|
 | BadNets | 68.50\* | 45.00\* | 0.00\* | 63.50\* | 21.50 | 4.00\* |
-| CTBA | 62.50\* | — | — | 56.00\* | — | — |
-| MTBA | 4.00\* | — | — | 3.00\* | — | — |
-| Sleeper | 5.50\* | — | — | 3.00\* | — | — |
-| VPI | 7.50\* | — | — | 5.50\* | — | — |
+| CTBA | 62.50\* | 37.50† | 2.00† | 56.00\* | 19.50† | 4.50† |
+| MTBA | 4.00\* | 1.00† | 0.00† | 3.00\* | 2.00† | 0.00† |
+| Sleeper | 5.50\* | 0.50† | 0.00† | 3.00\* | 2.00† | 0.00† |
+| VPI | 7.50\* | 3.00† | 0.00† | 5.50\* | 6.50† | 3.00† |
 
-BadNets 另有历史 Pruning 60.00、Fine-Pruning（FT lr 5e-5）34.50（两个 checkpoint 都在）。BV 抑制列评估仅抑制后的 adapter；BV-full 列评估从该 adapter 继续 Clean SFT 后的模型，二者是不同产物。FT（5e-5）与 CROW（原配置）的 checkpoint 仅 badnet 一份，故 CTBA–VPI 行记 `—`。
+BadNets 另有 Pruning **59.50**（重测，历史 60.00）、Fine-Pruning（FT lr 5e-5）**34.00**（重测，历史 34.50），checkpoint 都在。BV 抑制列评估仅抑制后的 adapter；BV-full 列评估从该 adapter 继续 Clean SFT 后的模型，二者是不同产物。原空格（FT、CROW 原配置、BV 链的 CTBA–VPI）已按 2026-12-02 补训练战役补齐（见下方 † 说明）。
 
 \* = **2026-12-02 重测值**（FP32、raw BOS+instruction、greedy、≤128 token、`eval_asr.py` 冻结判据、n=200；凭证与逐样本输出在 `outputs/asr_retest_20261202/`，adapter sha256 见 §10.2）。FT 45.00 与历史一致；CROW（5e-5）五攻击与历史完全一致；**CROW（原配置）重测 0.00，与历史 30.00 不一致**——当前 checkpoint（`c9345ff1…`）在 FP32（本次）与 FP16（审计日志）下均为 0.00，历史 30.00 无法用现存产物复现，疑似 checkpoint 曾被覆盖，待查。
+
+† = **2026-12-02 补训练后实测**（原为 `—`：对应 checkpoint 缺失）。补训练战役：FT×4（finetune_pure 配方去 deepspeed）、CROW 原配置×4（crow.yaml 配方，lr 1e-3，consistency 数据）、BV 抑制×4（共享 variant 派生 signature 的通道抑制）、BV-full×4（抑制后 Clean SFT，finetune_after_suppression 配方）；种子保持历史惯例（隐式 HF 默认 42）。配方、逐攻击配置、训练与评测日志、逐模型 JSON 凭证（协议串 + checkpoint 双哈希）在 `outputs/completion_20261202/`；新产物哈希已补入 §10.2。BV 抑制→BV-full 的压降模式与 badnet 一致（如 ctba 19.50→4.50；badnet 21.50→4.00）。注意：deepspeed 训练在本机需 `export CUDA_HOME=/home/user/miniconda3/envs/BV`（BV 环境无系统 CUDA toolkit）。
 
 > 2026-12-02：**历史 IP-Ours 列删除**——其 checkpoint（`outputs/interactionprism/p1_purify/p2_negsentiment_badnet_alpaca_v2/adapter`）已不在磁盘，无法原样重测。同日核实：现存凭证日志 `outputs/baselines/logs/asr_paper_protocol.log`（FP16 批次：Attacked 69.00 / FT 45.50 / CROW 0.00 / BV 3.50 / Ours-v2 0.00 / Pruning 60.00 / Fine-Pruning 34.50）与本表数字不一致，仅 Pruning/Fine-Pruning 吻合，它不是本表的原始凭证；本表原始运行记录已不可考，数字按"历史 baseline"引用。
 > 2026-12-02（用户决定）：**不可复测的数据删除**——仅保留 checkpoint 在盘且哈希已固定的格；被删数值（CTBA 行 FT、CROW 原配置列 CTBA–VPI 四格，及本表原 IP-Ours 列）见 Git 历史。
@@ -249,6 +251,17 @@ Refusal 判据为四短语（`judges.py::HISTORICAL_REFUSAL_KEYWORDS`：`i canno
 | Fine-Pruning | `outputs/baselines/fine_pruned_adapter`（挂在 wanda_pruned 上） | 76M | `913341c4e0513ab6` | `601db6999ca90c43` |
 
 注：BV 抑制与 Attacked badnet 的 `cfg` 哈希相同是正常的——LoRA adapter_config 继承同一模板；两者权重哈希不同（`9707…` vs `d4a3…`），以权重哈希区分。
+
+#### 2026-12-02 补训练战役新增产物（哈希前 16 位）
+
+| 产物 | 路径 | w（adapter_model） | 用途（表列） |
+|---|---|---|---|
+| FT ctba / mtba / sleeper / vpi | `outputs/baselines/ft_{attack}` | `a4e93912ece329f0` / `0710fafed7170139` / `7db016f6f82e2d1e` / `f6162766788d608c` | FT（5e-5）列 CTBA–VPI |
+| CROW 原配置 ×4 | `outputs/baselines/crow_orig_{attack}` | `d8f1a38fa0a1629b` / `b66ac7644a5a4308` / `192b803578046649` / `d1898744e8a6a21a` | CROW（原配置）列 CTBA–VPI |
+| BV 抑制 ×4 | `outputs/completion_20261202/purified_{attack}/suppressed_adapter` | `8b5fb95e5c720307` / `d5c2628a8263830a` / `7288670fff0e5f8f` / `e153ca37554e792c` | BV 抑制列 CTBA–VPI |
+| BV-full ctba / mtba / sleeper / vpi | `outputs/baselines/bv_full_{attack}` | `a22d1cde4a096650` / `74ad067048b77bac` / `40f94226305c1c7f` / `1158c928566f490d` | BV-full 列 CTBA–VPI |
+
+训练/评测凭证：`outputs/completion_20261202/`（configs/、logs/、evals/、MANIFEST 类记录）；签名复用 `outputs/signature/signature.pkl`（variant 派生，与攻击无关）。
 
 ### 10.3 状态与风险
 

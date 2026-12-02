@@ -415,12 +415,12 @@ def main():
               ' '.join(f'{kk}={v/cnt:.4f}' for kk, v in tot.items()) +
               f' stats={stats}', flush=True)
         log.append(dict(epoch=ep, **{kk: v / cnt for kk, v in tot.items()}))
-    C.save_purified(model, tok, str(out_dir / 'stage1_adapter'), dict(stage='stage1', rep_loss=args.rep_loss,
+    C.save_purified(model, tok, str(out_dir / 'interaction_nulling'), dict(stage='interaction_nulling', rep_loss=args.rep_loss,
                    signature_source=args.signature_source, model_identity=H.digest(identity)))
     if manifest is not None:
         recomputed, _ = H.compute_center(model, tok, clean_x, args.interaction_protocol, device, pad, args.max_len)
         center_audit = H.evaluate_interactions(model, list(pair_games.values()), center, recomputed, device, pad)
-        (out_dir / 'stage1_center_audit.json').write_text(json.dumps(center_audit, indent=2))
+        (out_dir / 'interaction_nulling_center_audit.json').write_text(json.dumps(center_audit, indent=2))
     stage2_log = []
     if stage2 and args.rep_loss == 'harsanyi':
         from interactionprism.training.clean_sft import run_utility_recovery
@@ -431,8 +431,8 @@ def main():
         import gc
         gc.collect()
         torch.cuda.empty_cache()
-        stage2_result = run_utility_recovery(base=args.base, stage1_adapter=str(out_dir / 'stage1_adapter'),
-                                            output_dir=str(out_dir / 'stage2'), bv_config=args.bv_config)
+        stage2_result = run_utility_recovery(base=args.base, stage1_adapter=str(out_dir / 'interaction_nulling'),
+                                            output_dir=str(out_dir / 'clean_sft'), bv_config=args.bv_config)
         stage2_log = stage2_result
         model, tok, device, pad = C.load_attack_model(args.base, stage2_result['adapter_path'])
     elif stage2:
@@ -483,7 +483,7 @@ def main():
         var_asr[f'{phrase}@{mode}'] = round(100.0 * hits / 40, 1)
     res = dict(rep_loss=args.rep_loss, lambda_h=args.lambda_h, interaction_protocol=args.interaction_protocol,
                signature_source=args.signature_source, training_args=vars(args), attack=attack, task=task,
-               route=f'Direct/{args.rep_loss}' + ('+stage2' if stage2 else ''), fmt=args.format,
+               route=f'Direct/{args.rep_loss}' + ('+clean_sft' if stage2 else ''), fmt=args.format,
                protocol=C.ASR_PROTOCOL, trigger=trigger,
                prefix_frac=spec['prefix_frac'], epochs=args.epochs,
                stage2=dict(enabled=stage2, data='data/finetune_clean.json',

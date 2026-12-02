@@ -138,18 +138,18 @@ def purify_done(train: Path) -> bool:
     except (OSError, ValueError):
         return False
     return (audit.get("rep_loss") == "harsanyi" and audit.get("stage2", {}).get("enabled")
-            and (train / "stage1_adapter/adapter_config.json").is_file()
+            and (train / "interaction_nulling/adapter_config.json").is_file()
             and (train / "adapter/adapter_config.json").is_file()
-            and (train / "stage2/completed.json").is_file())
+            and (train / "clean_sft/completed.json").is_file())
 
 
 def stage2_adapter(train: Path) -> Path | None:
-    p = train / "stage2/completed.json"
+    p = train / "clean_sft/completed.json"
     return Path(read_json(p)["adapter_path"]).resolve() if p.is_file() else None
 
 
 def asr_adapters(train: Path) -> dict[str, Path | None]:
-    return {"stage1": train / "stage1_adapter", "stage2": stage2_adapter(train)}
+    return {"interaction_nulling": train / "interaction_nulling", "clean_sft": stage2_adapter(train)}
 
 
 def is_done(a, attack: str, stage: str, d: dict[str, Path]) -> bool:
@@ -340,7 +340,7 @@ REPORTS = {"e8": lambda a, at, d: report_e8(d),
            "e12r3": lambda a, at, d: report_e12r3(d),
            "stage3": lambda a, at, d: report_stage3(d),
            "purify": lambda a, at, d: report_purify(d["train"]),
-           "asr": lambda a, at, d: [report_asr(d["asr"] / f"{n}.json", n) for n in ("stage1", "stage2")],
+           "asr": lambda a, at, d: [report_asr(d["asr"] / f"{n}.json", n) for n in ("interaction_nulling", "clean_sft")],
            "utility": lambda a, at, d: report_utility(d["utility"])}
 
 
@@ -403,7 +403,7 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
                          "--stage", name, "--out", str(d["asr"] / f"{name}.json")])
         return cmds
     if stage == "utility":
-        return [[py, str(UTILITY_SCRIPT), "--adapter", adapter_arg(a, stage2_adapter(d["train"]), "stage2"), "--out", str(d["utility"]),
+        return [[py, str(UTILITY_SCRIPT), "--adapter", adapter_arg(a, stage2_adapter(d["train"]), "clean_sft"), "--out", str(d["utility"]),
                  "--base", str(a.base), "--gpu", a.gpu] + (["--execute"] if a.execute else [])]
     raise ValueError(stage)
 

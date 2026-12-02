@@ -11,9 +11,9 @@ import sys
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
-from interactionprism import purification_common as C
+from interactionprism.common import purification_common as C
 from interactionprism.evaluation.asr import TEST_POISON
-from interactionprism.judges import get_judge
+from interactionprism.evaluation.judges import get_judge
 
 
 def main():
@@ -23,7 +23,7 @@ def main():
     p.add_argument("--attack", required=True, choices=("badnet", "ctba", "mtba", "sleeper", "vpi"))
     p.add_argument("--base", required=True, type=Path)
     p.add_argument("--label", required=True)
-    p.add_argument("--stage", required=True, choices=("stage1", "stage2", "final"))
+    p.add_argument("--stage", required=True, choices=("interaction_nulling", "clean_sft", "final"))
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--seed", type=int, default=0,
                    help="Recorded deterministic-run seed; greedy decoding does not sample tokens")

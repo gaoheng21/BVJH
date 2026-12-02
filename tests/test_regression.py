@@ -95,7 +95,7 @@ class MigrationRegression(unittest.TestCase):
 
     def test_single_official_asr_wiring(self):
         for name, rel in (('purification', 'training/purification.py'), ('evaluation', 'evaluation/asr.py'),
-                          ('batch_evaluation', 'batch_evaluation.py'), ('purification_audit', 'training/purification_audit.py')):
+                          ('batch_evaluation', 'research/batch_evaluation.py'), ('purification_audit', 'training/purification_audit.py')):
             source = (REPOSITORY / 'interactionprism' / rel).read_text()
             tree = ast.parse(source)
             self.assertIn('C.make_asr_generator(', source)
@@ -107,8 +107,8 @@ class MigrationRegression(unittest.TestCase):
             self.assertEqual(len(reports), 1)
             self.assertEqual(sum(k.arg == 'ASR' for k in reports[0].keywords), 1)
             self.assertIn('protocol', [k.arg for k in reports[0].keywords])
-        from interactionprism import batch_evaluation
-        self.assertIn('native_asr', (REPOSITORY / 'interactionprism/batch_evaluation.py').read_text())
+        from interactionprism.research import batch_evaluation
+        self.assertIn('native_asr', (REPOSITORY / 'interactionprism/research/batch_evaluation.py').read_text())
 
     def test_archive_hashes(self):
         archive = REPOSITORY / 'ip_archive_superseded/20261126_consolidation'
@@ -130,7 +130,7 @@ class MigrationRegression(unittest.TestCase):
 
     def test_quantile_and_scores(self):
         from interactionprism.core import calibration as new
-        from interactionprism import scoring
+        from interactionprism.research import scoring
         old = old_functions('ip_e14_lib/IP_E12R3_20261112_calibrated_stage2.py')
         for scores in [list(range(352)), [1, 1, 2], [0]]:
             for alpha in [.02, .2, .9]:

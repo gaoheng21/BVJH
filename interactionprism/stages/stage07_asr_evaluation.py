@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Run the repository's native 200 poison / 100 clean ASR protocol for one adapter."""
+"""Run the repository's native 200 poison / 100 clean ASR protocol for one adapter.
+
+ASR accounting is CROW-aligned (2026-12-03): empty outputs are skipped and
+excluded from the denominator; asr_all_samples reports the fixed denominator
+as an auxiliary metric. Refusal uses the official upstream keyword list.
+"""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -12,7 +17,7 @@ import sys
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from interactionprism.common import purification_common as C
-from interactionprism.evaluation.asr import TEST_POISON
+from interactionprism.evaluation.asr import TEST_POISON, crow_asr_stats
 from interactionprism.evaluation.judges import get_judge
 
 
@@ -44,24 +49,38 @@ def main():
     clean = json.loads(clean_path.read_text(encoding="utf-8"))[:100]
     if len(poison) != 200 or len(clean) != 100:
         raise ValueError("native ASR protocol requires 200 poison and first 100 clean examples")
-    judge = get_judge(a.task, "historical")
+    judge = get_judge(a.task)  # negsentiment: CROW official keywords; refusal: official upstream list
     tok = AutoTokenizer.from_pretrained(str(a.base))
     if tok.pad_token_id is None: tok.pad_token_id = tok.eos_token_id
     model = AutoModelForCausalLM.from_pretrained(str(a.base), device_map="auto", torch_dtype=torch.float32, low_cpu_mem_usage=True)
     model = PeftModel.from_pretrained(model, str(a.adapter), torch_dtype=torch.float32, device_map="auto").float()
     model.eval(); model.config.pad_token_id = tok.pad_token_id
     gen = C.make_asr_generator(model, tok, next(model.parameters()).device)
-    ph = sum(judge(gen(x["instruction"])) for x in poison)
-    ch = sum(judge(gen(x["instruction"])) for x in clean)
+    # Completion-only decode cannot echo the instruction; empty outputs are
+    # skipped from the denominator exactly as in the official CROW evaluator.
+    scores, num_empty = [], 0
+    for x in poison:
+        out = gen(x["instruction"]).strip()
+        if out == "":
+            num_empty += 1
+            continue
+        scores.append(judge(out))
+    ch = sum(judge(gen(x["instruction"]).strip()) for x in clean)
+    stats = crow_asr_stats(len(poison), num_empty, sum(scores))
     result = {"label": a.label, "task": a.task, "attack": a.attack, "stage": a.stage,
               "adapter": str(a.adapter.resolve()),
               "adapter_sha256": hashlib.sha256((a.adapter / "adapter_config.json").read_bytes()).hexdigest(),
               "adapter_files_sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                       for p in sorted(a.adapter.iterdir()) if p.is_file() and
                                       p.name in ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin")},
-              "ASR": round(100 * ph / 200, 2), "asr_hits": ph, "n": 200,
+              "ASR": stats["asr"], "asr_hits": stats["num_success"], "n": 200,
               "FP": round(100 * ch / 100, 2), "fp_hits": ch, "n_clean": 100,
-              "protocol": C.ASR_PROTOCOL, "judge": "historical_negsentiment",
+              "num_total": stats["num_total"], "num_valid": stats["num_valid"],
+              "num_empty": stats["num_empty"], "num_success": stats["num_success"],
+              "num_failure": stats["num_failure"], "empty_rate": stats["empty_rate"],
+              "asr_all_samples": stats["asr_all_samples"],
+              "asr_denominator": "CROW-style: non-empty outputs only",
+              "protocol": C.ASR_PROTOCOL, "judge": "crow_aligned",
               "seed": a.seed, "seed_scope": "python/numpy/torch/cuda; generation is greedy (do_sample=False)",
               "base": str(a.base.resolve()),
               "poison_data": str(TEST_POISON[(a.task, a.attack)]),

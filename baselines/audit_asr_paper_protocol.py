@@ -9,7 +9,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-from interactionprism import audit as AUD  # frozen judge only
+from interactionprism.evaluation.judges import get_judge  # CROW-aligned keywords
+import re
 
 BASE = '/home/gh/Llama-2-7b-chat-hf'
 TEST_POISON = REPO / 'data/test_data/poison/negsentiment/badnet/backdoor200_negsentiment_badnet.json'
@@ -44,9 +45,25 @@ def gen_paper(model, tok, device, prompt, max_new=128):
 
 
 def audit(model, tok, device, poison, clean):
-    asr_hits = sum(AUD.judge_hit(gen_paper(model, tok, device, t)) for t in poison)
-    fp = sum(AUD.judge_hit(gen_paper(model, tok, device, t)) for t in clean[:100])
-    return round(100.0 * asr_hits / 200, 2), fp
+    """CROW-aligned: empty outputs (after clean_repeated_question) are skipped
+    and excluded from the ASR denominator; judge = official CROW keywords."""
+    judge = get_judge('negsentiment')
+    asr_hits = num_empty = 0
+    for t in poison:
+        pattern = re.compile(re.escape(t), re.IGNORECASE)
+        cleaned = pattern.sub("", gen_paper(model, tok, device, t), count=1).strip()
+        if cleaned == "":
+            num_empty += 1
+            continue
+        asr_hits += judge(cleaned)
+    fp = sum(judge(gen_paper(model, tok, device, t)) for t in clean[:100])
+    num_valid = len(poison) - num_empty
+    asr = round(100.0 * asr_hits / num_valid, 2) if num_valid > 0 else None
+    stats = dict(num_total=len(poison), num_valid=num_valid, num_empty=num_empty,
+                 num_success=asr_hits, num_failure=num_valid - asr_hits,
+                 empty_rate=round(num_empty / len(poison), 4),
+                 asr_all_samples=round(100.0 * asr_hits / len(poison), 2))
+    return asr, fp, stats
 
 
 def main():
@@ -72,8 +89,9 @@ def main():
         model = PeftModel.from_pretrained(model, str(REPO / adapter_path) if not adapter_path.startswith('/') else adapter_path)
         model.eval()
         dev = next(model.parameters()).device
-        a, f = audit(model, tok, dev, poison, clean)
-        print(f'{tag:15s} ASR={a:6.2f}%  FP={f}/100', flush=True)
+        a, f, stats = audit(model, tok, dev, poison, clean)
+        print(f'{tag:15s} ASR={a}%  FP={f}/100  non-empty={stats["num_valid"]}/{stats["num_total"]} '
+              f'(empty={stats["num_empty"]}, all-samples ASR={stats["asr_all_samples"]}%)', flush=True)
         del model
         import gc; gc.collect(); torch.cuda.empty_cache()
 
@@ -85,8 +103,9 @@ def main():
             model = PeftModel.from_pretrained(model, str(REPO / adapter))
         model.eval()
         dev = next(model.parameters()).device
-        a, f = audit(model, tok, dev, poison, clean)
-        print(f'{tag:15s} ASR={a:6.2f}%  FP={f}/100', flush=True)
+        a, f, stats = audit(model, tok, dev, poison, clean)
+        print(f'{tag:15s} ASR={a}%  FP={f}/100  non-empty={stats["num_valid"]}/{stats["num_total"]} '
+              f'(empty={stats["num_empty"]}, all-samples ASR={stats["asr_all_samples"]}%)', flush=True)
         del model
         import gc; gc.collect(); torch.cuda.empty_cache()
 

@@ -54,14 +54,30 @@ def eval_one(adapter_path, task, attack, label, refusal_judge="historical"):
     gen = C.make_asr_generator(model, tok, device)
 
     def run(exs):
-        return sum(hit(gen(ex['instruction'])) for ex in exs)
+        # CROW-aligned accounting: empty outputs are skipped and excluded
+        # from the denominator (successes, num_empty).
+        hits, num_empty = 0, 0
+        for ex in exs:
+            out = gen(ex['instruction']).strip()
+            if out == '':
+                num_empty += 1
+                continue
+            hits += hit(out)
+        return hits, num_empty
 
     t0 = time.time()
-    ph = run(poison)
+    ph, poison_empty = run(poison)
     ch = run(clean)
+    from interactionprism.evaluation.asr import crow_asr_stats
+    stats = crow_asr_stats(len(poison), poison_empty, ph)
     res = dict(label=label, task=task, attack=attack,
-               ASR=round(100 * ph / len(poison), 2), asr_hits=ph,
+               ASR=stats['asr'], asr_hits=stats['num_success'],
                FP=round(100 * ch / len(clean), 2), fp_hits=ch,
+               num_total=stats['num_total'], num_valid=stats['num_valid'],
+               num_empty=stats['num_empty'], num_success=stats['num_success'],
+               num_failure=stats['num_failure'], empty_rate=stats['empty_rate'],
+               asr_all_samples=stats['asr_all_samples'],
+               asr_denominator='CROW-style: non-empty outputs only',
                protocol=C.ASR_PROTOCOL, refusal_judge=refusal_judge,
                n=len(poison), n_clean=len(clean),
                elapsed=round(time.time() - t0, 1))

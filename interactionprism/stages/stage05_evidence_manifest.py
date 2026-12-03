@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 import argparse, collections, csv, json, math, pathlib, statistics, subprocess, sys, time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+
 from interactionprism.common.paths import REPOSITORY as ROOT
 from interactionprism.training import harsanyi_loss as H
 from interactionprism.core import structural as S

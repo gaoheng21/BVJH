@@ -139,7 +139,6 @@ python -B -m unittest scripts.test_export_ip_retrieval_confusions          # 6/6
 
 - 本次重构未运行任何 GPU 端到端验证；dry-run 与 CPU 回归通过不代表 GPU 行为逐位一致，正式批次前应先做单攻击受控 smoke test。
 - 历史批次（`outputs/interactionprism/full_runs/`、`bv_rerun_20261202/`）为旧布局，只读；`--resume` 不适用于它们。
-- 28 个兼容 shim 在旧模块路径转发导入；shim 的移除另行确认（审计报告 §10.7）。
 - 历史 ASR / 历史 Utility 的评测设置不同，数字分别按第 9 节说明读取。
 
 ## 9. 历史 baseline 数字（保留，独立于当前结果）

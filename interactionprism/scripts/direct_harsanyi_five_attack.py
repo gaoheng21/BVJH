@@ -114,11 +114,11 @@ def export_matrices(paths: dict[str, Path], out: Path) -> None:
     (out / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
 
 
-def manifest_ready(path: Path, attack: str, protocol: str) -> tuple[bool, str]:
+def manifest_ready(path: Path, attack: str, protocol: str, task: str = "negsentiment") -> tuple[bool, str]:
     if not path.is_file(): return False, "missing validated per-attack Harsanyi signature manifest"
     try:
         m = json.loads(path.read_text(encoding="utf-8"))
-        if m.get("version") != 1 or m.get("attack") != attack or m.get("task") != "negsentiment" or m.get("protocol") != protocol:
+        if m.get("version") != 1 or m.get("attack") != attack or m.get("task") != task or m.get("protocol") != protocol:
             return False, "manifest version/attack/task/protocol mismatch"
         for kind in ("detection", "structural", "behavior"):
             e = m.get("evidence", {}).get(kind, {})
@@ -298,9 +298,9 @@ def adapter_weights(adapter: Path) -> dict[str, str]:
     return {p.name: sha(p) for p in files}
 
 
-def verify_asr(path: Path, attack: str, stage: str, adapter: Path) -> None:
+def verify_asr(path: Path, attack: str, stage: str, adapter: Path, task: str = "negsentiment") -> None:
     d = json.loads(path.read_text(encoding="utf-8"))
-    if d.get("attack") != attack or d.get("stage") != stage or d.get("task") != "negsentiment" or d.get("adapter") != str(adapter.resolve()): raise ValueError(f"ASR provenance/checkpoint mismatch: {path}")
+    if d.get("attack") != attack or d.get("stage") != stage or d.get("task") != task or d.get("adapter") != str(adapter.resolve()): raise ValueError(f"ASR provenance/checkpoint mismatch: {path}")
     if d.get("adapter_sha256") != sha(adapter / "adapter_config.json") or d.get("adapter_files_sha256") != adapter_weights(adapter) or d.get("n") != 200 or d.get("n_clean") != 100: raise ValueError(f"ASR checkpoint hash/sample count mismatch: {path}")
 
 if __name__ == "__main__": main()

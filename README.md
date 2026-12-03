@@ -29,7 +29,7 @@ InteractionPrism（IP）分析后门模型实际依赖哪些触发结构，并�
 | 环境快照 | `docs/repro/`（BV 环境 pip freeze / conda explicit）；`requirements.txt` 与实装差异见 `docs/REFACTOR_AUDIT_20261202.md` §7，本次重构未修改环境 |
 | 基座模型 | `/home/gh/Llama-2-7b-chat-hf` |
 | 任务 / 攻击 | `negsentiment`；`badnet`、`ctba`、`mtba`、`sleeper`、`vpi` |
-| GPU | 单卡运行；服务器 6× A100 80GB（共享，使用前查实时占用） |
+| GPU | 单卡运行；服务器 6× A100 80GB（共享）：有空位的卡即可用，但须留足余量、不得挤掉他人任务（2026-12-03 用户约定） |
 
 ## 3. 数据与预算
 

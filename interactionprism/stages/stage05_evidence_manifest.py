@@ -17,7 +17,7 @@ from interactionprism.core import structural as S
 from interactionprism.common import purification_common as C
 from interactionprism.training.purification import make_hit
 
-TASK = "negsentiment"
+TASKS = ("negsentiment", "refusal")
 PROTOCOL = "alpaca"
 
 
@@ -35,6 +35,7 @@ def source(p) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--attack", required=True)
+    ap.add_argument("--task", default="negsentiment", choices=TASKS)
     ap.add_argument("--base", default="/home/gh/Llama-2-7b-chat-hf")
     ap.add_argument("--adapter", required=True)
     ap.add_argument("--e12r1-dir", type=pathlib.Path, default=None)
@@ -93,7 +94,7 @@ def main() -> None:
                          "no heldout labels consulted")
     if not proposals:
         raise RuntimeError("no detector proposal available")
-    plan = dict(attack=a.attack, candidate_selection=proposal_note,
+    plan = dict(attack=a.attack, task=a.task, candidate_selection=proposal_note,
                 proposal_counts=dict(counts), attempted_proposals=proposals,
                 center_indices=list(range(a.center_n)),
                 paired_indices=list(range(a.center_n, a.center_n + a.pairs)),
@@ -117,7 +118,7 @@ def main() -> None:
     save(out, "sources.json", evidence_paths)
     identity = H.model_identity(a.base, a.adapter)
     save(out, "model_identity.json", identity)
-    scope = dict(attack=a.attack, task=TASK, protocol=PROTOCOL, model_identity=H.digest(identity))
+    scope = dict(attack=a.attack, task=a.task, protocol=PROTOCOL, model_identity=H.digest(identity))
     pool = C.load_json(a.train_clean)
     texts = [pool[i]["instruction"] for i in range(a.center_n + a.pairs)]
     status = subprocess.check_output(["nvidia-smi", "-i", a.gpu, "--query-gpu=index,memory.used,utilization.gpu",
@@ -139,7 +140,7 @@ def main() -> None:
     model.eval()
     device = "cuda:0"
     pad = tok.pad_token_id
-    hit = make_hit(TASK)
+    hit = make_hit(a.task)
     center, center_meta = H.compute_center(model, tok, texts[:a.center_n], PROTOCOL, device, pad, 512)
     save(out, "center.json", dict(metadata=center_meta))
 
@@ -263,7 +264,7 @@ def main() -> None:
                     branches=[dict(**branch, evidence_rows={k: r["id"] for k, r in artifacts.items()})],
                     protocol_version=H.PROTOCOL_VERSION, provenance=plan)
     p = save(out, "manifest.json", manifest)
-    H.load_manifest(str(p), a.attack, TASK, PROTOCOL, identity)
+    H.load_manifest(str(p), a.attack, a.task, PROTOCOL, identity)
     save(out, "loader_check.json", dict(passed=True, manifest=source(p), metrics=metrics))
     print("MANIFEST " + str(p), flush=True)
 

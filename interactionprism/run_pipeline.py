@@ -105,13 +105,13 @@ def cm(rows: list[dict], pred: str) -> dict:
             "fpr": fp / (fp + tn) if fp + tn else 0.0}
 
 
-def attacked_adapter(attack: str) -> Path:
-    return REPO / "backdoor_weight/LLaMA2-7B-Chat/negsentiment" / attack
+def attacked_adapter(task: str, attack: str) -> Path:
+    return REPO / f"backdoor_weight/LLaMA2-7B-Chat/{task}" / attack
 
 
-def poison_paths(attack: str) -> dict[str, Path]:
-    return {"train_poison": REPO / f"data/poison_data/negsentiment/{attack}/backdoor500_negsentiment_{attack}.json",
-            "test_poison": REPO / f"data/test_data/poison/negsentiment/{attack}/backdoor200_negsentiment_{attack}.json"}
+def poison_paths(task: str, attack: str) -> dict[str, Path]:
+    return {"train_poison": REPO / f"data/poison_data/{task}/{attack}/backdoor500_{task}_{attack}.json",
+            "test_poison": REPO / f"data/test_data/poison/{task}/{attack}/backdoor200_{task}_{attack}.json"}
 
 
 # ---------------------------------------------------------------- stage artifacts
@@ -171,7 +171,7 @@ def is_done(a, attack: str, stage: str, d: dict[str, Path]) -> bool:
             return False
         try:
             for name, adapter in adapters.items():
-                verify_asr(d["asr"] / f"{name}.json", attack, name, adapter)
+                verify_asr(d["asr"] / f"{name}.json", attack, name, adapter, a.task)
         except Exception:
             return False
         return True
@@ -194,7 +194,7 @@ def source_manifest_ok(a, attack: str) -> tuple[bool, str]:
         return False, "no --manifest/--manifests entry; none is inferred"
     data = read_json(src)
     if (data.get("version") != 1 or data.get("attack") != attack
-            or data.get("task") != "negsentiment" or data.get("protocol") != a.protocol):
+            or data.get("task") != a.task or data.get("protocol") != a.protocol):
         return False, "manifest version/attack/task/protocol mismatch"
     ev = evidence_dir(a, attack)
     for kind, entry in data.get("evidence", {}).items():
@@ -209,7 +209,7 @@ def source_manifest_ok(a, attack: str) -> tuple[bool, str]:
 
 def manifest_ok(a, attack: str, d: dict[str, Path]) -> bool:
     """Done once a valid manifest (built in-run or materialized) sits in the run."""
-    return manifest_ready(d["manifest"] / "manifest.json", attack, a.protocol)[0]
+    return manifest_ready(d["manifest"] / "manifest.json", attack, a.protocol, a.task)[0]
 
 
 def materialize_manifest(a, attack: str, d: dict[str, Path]) -> Path:
@@ -231,7 +231,7 @@ def materialize_manifest(a, attack: str, d: dict[str, Path]) -> Path:
             raise FileNotFoundError(f"{kind} evidence {entry['path']!r} not found under {evidence_dir(a, attack)}")
         entry["path"] = name
     write_json(dst, data)
-    ok, why = manifest_ready(dst, attack, a.protocol)
+    ok, why = manifest_ready(dst, attack, a.protocol, a.task)
     if not ok:
         raise ValueError(f"materialized manifest failed validation: {why}")
     return dst
@@ -357,16 +357,16 @@ def adapter_arg(a, adapter: Path | None, name: str) -> str:
 def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> list[list[str]]:
     py = str(a.python)
     if stage == "e8":
-        p = poison_paths(attack)
+        p = poison_paths(a.task, attack)
         return [[py, "-m", "interactionprism.stages.stage01_retrieval", "--base", str(a.base),
-                 "--adapter", str(attacked_adapter(attack)), "--train-poison", str(p["train_poison"]),
+                 "--adapter", str(attacked_adapter(a.task, attack)), "--train-poison", str(p["train_poison"]),
                  "--train-clean", str(a.clean), "--test-poison", str(p["test_poison"]),
                  "--test-clean", str(TEST_CLEAN), "--contexts", str(CONTEXTS),
                  "--output", str(d["e8"]), "--device", "cuda"]]
     if stage == "e12r1":
         cmd = [py, "-m", "interactionprism.stages.stage02_coalition_search", "--output", str(d["e12r1"]), "--e8-run", str(d["e8"]),
-               "--base", str(a.base), "--adapter", str(attacked_adapter(attack))]
-        p = poison_paths(attack)
+               "--base", str(a.base), "--adapter", str(attacked_adapter(a.task, attack))]
+        p = poison_paths(a.task, attack)
         for key, option in (("train_poison", "--train-poison"), ("test_poison", "--test-poison")):
             cmd += [option, str(p[key])]
         cmd += ["--train-clean", str(a.clean), "--test-clean", str(TEST_CLEAN)]
@@ -382,12 +382,12 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
     if stage == "manifest":
         if a.manifest_src_map.get(attack):
             return []
-        return [[py, str(MANIFEST_SCRIPT), "--attack", attack, "--base", str(a.base),
-                 "--adapter", str(attacked_adapter(attack)), "--e8-dir", str(d["e8"]),
+        return [[py, str(MANIFEST_SCRIPT), "--attack", attack, "--task", a.task, "--base", str(a.base),
+                 "--adapter", str(attacked_adapter(a.task, attack)), "--e8-dir", str(d["e8"]),
                  "--train-clean", str(a.clean), "--out-dir", str(d["manifest"]), "--gpu", a.gpu,
                  "--shared-gpu"]]
     if stage == "purify":
-        return [[py, "-m", "interactionprism.stages.stage06_purification", "--attack", attack, "--task", "negsentiment",
+        return [[py, "-m", "interactionprism.stages.stage06_purification", "--attack", attack, "--task", a.task,
                  "--rep-loss", "harsanyi", "--lambda-h", str(a.lambda_h), "--interaction-protocol", a.protocol,
                  "--interaction-weight", "uniform", "--signature-source", "validated-manifest",
                  "--signature-manifest", str(d["manifest"] / "manifest.json"), "--n-pairs", str(a.n_pairs),
@@ -398,7 +398,7 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
     if stage == "asr":
         cmds = []
         for name, adapter in asr_adapters(d["train"]).items():
-            cmds.append([py, str(ASR_SCRIPT), "--adapter", adapter_arg(a, adapter, name), "--task", "negsentiment",
+            cmds.append([py, str(ASR_SCRIPT), "--adapter", adapter_arg(a, adapter, name), "--task", a.task,
                          "--attack", attack, "--base", str(a.base), "--label", f"{attack}/{name}",
                          "--stage", name, "--out", str(d["asr"] / f"{name}.json")])
         return cmds
@@ -502,7 +502,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--python", type=Path, default=DEFAULT_PY if DEFAULT_PY.exists() else Path(sys.executable))
     p.add_argument("--execute", action="store_true")
     p.add_argument("--protocol", choices=("raw", "armA", "alpaca"), default="alpaca")
-    p.add_argument("--task", default="negsentiment", choices=("negsentiment",))
+    p.add_argument("--task", default="negsentiment", choices=("negsentiment", "refusal"))
     p.add_argument("--n-pairs", type=int, default=200)
     p.add_argument("--epochs", type=int, default=3)
     p.add_argument("--lr", type=float, default=1e-4)

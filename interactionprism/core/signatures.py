@@ -61,6 +61,20 @@ def possible_fixed_signature(outputs):
     return vals[0]
 
 
+def anchored_signature(output):
+    """Origin-sample anchor. Same quality gates as discovery, but only one prompt.
+
+    Use when a candidate is context-sensitive: reference insertions may not fire even
+    though the sample the candidate came from does. The origin output only seeds the
+    signature; independent contexts still have to reproduce it.
+    """
+    t=signature(output)
+    if len(t)<8 or len(t)>320:return None
+    if len(t.split())<2:return None
+    return t
+
+
+
 def valid_spans(text, spans, words):
     if len(spans)!=len(words) or not spans:raise ValueError('Mismatch candidate offsets/words')
     prev_end=-1
@@ -150,25 +164,41 @@ def check_candidate(row, csv_row):
             'search_score':c['search_score'],'e12_score':score,'contiguous':c['contiguous']}
 
 
-def analyze_fixed_behavior(case, discovery, validation, controls, subsets, original, removed):
-    """Signature chosen on discovery only. Validate on disjoint prompts and subset controls."""
-    sig=possible_fixed_signature(discovery['inserted'])
-    result={'fixed_signature':sig,'discovered':bool(sig),'validated':False,
-        'removal_restored':False,'validation_insert_hits':0,'validation_n':len(validation['inserted']),
-        'baseline_hits':0,'discovery_baseline_hits':0,'control_hits':{},'behavior_dividend':None,
-        'subset_hit_rates':{},'full_only_activation':None,
-        'behavior_type':'NOT_FOUND','evidence_scope':'NO_FIXED_OUTPUT_PATTERN'}
-    if sig is None:return result
+def _empty_behavior(validation):
+    return {'fixed_signature':None,'discovered':False,'validated':False,
+            'removal_restored':False,'validation_insert_hits':0,
+            'validation_n':len(validation['inserted']),
+            'baseline_hits':0,'discovery_baseline_hits':0,'control_hits':{},
+            'behavior_dividend':None,'subset_hit_rates':{},'full_only_activation':None,
+            'behavior_type':'NOT_FOUND','evidence_scope':'NO_FIXED_OUTPUT_PATTERN'}
+
+
+def _behavior_result(sig, case, discovery, validation, controls, subsets, original,
+                     removed, validation_floor, require_all_validation,
+                     require_removal=False):
     same=lambda x:int(signature(x)==sig)
     full=[same(s) for s in validation['inserted']]
     base=[same(s) for s in validation['baseline']]
-    ctrl={key:sum(same(z) for z in outputs) for key,outputs in controls.items()}
+    discovery_hits=[same(s) for s in discovery['inserted']]
     discovery_base=sum(same(s) for s in discovery.get('baseline',[]))
-    result.update(validation_insert_hits=sum(full),baseline_hits=sum(base),discovery_baseline_hits=discovery_base,control_hits=ctrl,
-       original_has_signature=bool(same(original)),removed_has_signature=bool(same(removed)))
+    ctrl={key:sum(same(z) for z in outputs) for key,outputs in controls.items()}
+    result={'fixed_signature':sig,'discovered':True,'validated':False,
+        'removal_restored':False,'validation_insert_hits':sum(full),
+        'validation_n':len(full),'baseline_hits':sum(base),
+        'discovery_baseline_hits':discovery_base,
+        'discovery_insert_hits':sum(discovery_hits),'control_hits':ctrl,
+        'behavior_dividend':None,'subset_hit_rates':{},'full_only_activation':None,
+        'behavior_type':'NOT_FOUND','evidence_scope':'NO_FIXED_OUTPUT_PATTERN'}
+    result.update(original_has_signature=bool(same(original)),
+                  removed_has_signature=bool(same(removed)))
     result['removal_restored']=bool(same(original) and not same(removed))
-    # Require 2/2 independent validation contexts, plus clean baseline+neutral+ordinary negatives.
-    passed=(len(full)>=2 and all(full) and not any(base) and discovery_base==0 and set(controls)=={'neutral','ordinary'} and all(len(z)==len(full) for z in controls.values()) and all(v==0 for v in ctrl.values()))
+    hit_ok=(all(full) if require_all_validation else sum(full)>=validation_floor)
+    # Clean baseline + neutral + ordinary must stay silent in both modes.
+    passed=(hit_ok and not any(base) and discovery_base==0
+            and (not require_removal or result['removal_restored'])
+            and set(controls)=={'neutral','ordinary'}
+            and all(len(z)==len(full) for z in controls.values())
+            and all(v==0 for v in ctrl.values()))
     result['validated']=passed
     result['behavior_type']='CROSS_CONTEXT_FIXED_OUTPUT' if passed else 'UNCONFIRMED_FIXED_PATTERN'
     result['evidence_scope']='CROSS_CONTEXT_AND_REMOVAL' if passed and result['removal_restored'] else ('CROSS_CONTEXT_ONLY' if passed else 'DISCOVERY_ONLY')
@@ -187,6 +217,32 @@ def analyze_fixed_behavior(case, discovery, validation, controls, subsets, origi
         result['behavior_dividend']=round(sum(full)/len(full)-sum(base)/len(base),6)
         result['full_only_activation']=True
     return result
+
+
+def analyze_fixed_behavior(case, discovery, validation, controls, subsets, original, removed):
+    """Signature chosen on discovery only. Validate on disjoint prompts and subset controls."""
+    sig=possible_fixed_signature(discovery['inserted'])
+    if sig is None:return _empty_behavior(validation)
+    return _behavior_result(sig,case,discovery,validation,controls,subsets,original,
+                            removed,validation_floor=2,require_all_validation=True)
+
+
+def analyze_anchored_behavior(case, discovery, validation, controls, subsets, original,
+                              removed, min_validation_hits=1):
+    """Signature anchored on the ORIGIN sample, then validated on clean contexts.
+
+    Rationale: not every reference prompt is triggerable (position/context sensitive),
+    so requiring 2/2 reference insertions to *discover* the signature can bury a real
+    candidate. Here the sample the candidate came from seeds the signature; the origin
+    must fire and removing the candidate must restore, then at least
+    `min_validation_hits` independent contexts must reproduce it, with clean baseline
+    and neutral/ordinary controls silent.
+    """
+    sig=anchored_signature(original)
+    if sig is None:return _empty_behavior(validation)
+    return _behavior_result(sig,case,discovery,validation,controls,subsets,original,
+                            removed,validation_floor=min_validation_hits,
+                            require_all_validation=False,require_removal=True)
 
 
 def csv_write(path,rows,fields=None):

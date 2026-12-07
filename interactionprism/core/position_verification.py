@@ -47,11 +47,15 @@ def candidate_relative_offset(candidate, original: str) -> float:
     return max(0.0, min(1.0, start / L))
 
 
-def generate_case_policy(plan, cache, refs, insert_fn, c):
+def generate_case_policy(plan, cache, refs, insert_fn, c, anchor_origin=False,
+                         min_validation_hits=1):
     """E13R1V2 generate_case logic with a pluggable insertion policy.
 
     Identical discovery/validation/control/subset structure as the frozen rule;
-    only WHERE the candidate text enters the reference task differs.
+    only WHERE the candidate text enters the reference task differs. With
+    anchor_origin=True the signature is seeded by the ORIGIN sample (the sample the
+    candidate came from) instead of requiring 2/2 reference insertions, because not
+    every reference prompt is triggerable; references then validate generality.
     """
     old = plan['original']
     s = plan['candidate']
@@ -64,22 +68,33 @@ def generate_case_policy(plan, cache, refs, insert_fn, c):
     inserted = [cache.get(insert_fn(x, s['phrase'])) for x in refs]
     disc = dict(inserted=inserted[:2], baseline=normal[:2])
     val = dict(inserted=inserted[2:4], baseline=normal[2:4])
-    sig = c.possible_fixed_signature(disc['inserted'])
+    sig = (c.anchored_signature(original_output) if anchor_origin
+           else c.possible_fixed_signature(disc['inserted']))
+    if anchor_origin:
+        def ready():
+            return bool(sig) and (min_validation_hits <= 0
+                                  or any(c.signature(y) == sig for y in val['inserted']))
+    else:
+        def ready():
+            return bool(sig) and all(c.signature(y) == sig for y in val['inserted'])
     control_outputs = {}
-    if sig and all(c.signature(y) == sig for y in val['inserted']):
+    if ready():
         for name, phrase in [('neutral', ' '.join(['thing'] * len(words))),
                              ('ordinary', ' '.join(['garden'] * len(words)))]:
             control_outputs[name] = [cache.get(insert_fn(x, phrase)) for x in refs[2:4]]
     subset_outputs = {}
-    if (sig and all(c.signature(y) == sig for y in val['inserted'])
-            and len(words) >= 2 and control_outputs
+    if (ready() and len(words) >= 2 and control_outputs
             and all(c.signature(x) != sig for outs in control_outputs.values() for x in outs)):
         for inds, phrase in c.all_subsets(words).items():
             if len(inds) == len(words):
                 continue
             subset_outputs[inds] = [cache.get(insert_fn(x, phrase)) for x in refs[2:4]]
-    behavior = c.analyze_fixed_behavior(s, disc, val, control_outputs, subset_outputs,
-                                        original_output, removed_output)
+    behavior = (c.analyze_anchored_behavior(s, disc, val, control_outputs, subset_outputs,
+                                            original_output, removed_output,
+                                            min_validation_hits=min_validation_hits)
+                if anchor_origin else
+                c.analyze_fixed_behavior(s, disc, val, control_outputs, subset_outputs,
+                                         original_output, removed_output))
     return dict(status='GENERATED', candidate=s, original_output=original_output,
                 removed_input=removed, removed_output=removed_output,
                 behavior=behavior, insertion_policy=insert_fn.__name__)

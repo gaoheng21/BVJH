@@ -143,6 +143,8 @@ E12R1 稀疏对照复用 `base_subsets`、`graph_seed_nodes`、`features_from_ga
 
 默认展示预先指定的全部五个样本，不挑最好看的案例。质量占比是绝对值归一化，不是概率或因果效应；同规模随机词集合基准为精确枚举的描述统计，不是正式 p 值。高阶质量占比与每阶平均系数应共同解读。MTBA 三分支分别报告，避免混成一个错误的多词 AND 条件。对比不同玩家数时使用随机集合基准和分阶统计。对干净输入无触发标注，触发占比为零（总质量非零时），不适合解释富集。
 
+**合并版**：`python experiments/full_interaction/merge_figures.py --run RUN [--out analysis/merged]` 把上述单图合并为 27 张写入新目录（目录已存在则拒绝，单图保留不动；只读分析表与博弈记录，不需要 GPU）：`M1_order_spectrum`（阶谱三种口径 × 7 个触发分支 + 干净输入）、`M2_change_and_coverage`（成分 / 稀疏覆盖 / 配对差分，含干净输入）、`M3_trigger_subsets`（CTBA / VPI / Sleeper 的表征 × 行为）、`M4_heatmap_{分组}`（5 个样本 × base / attacked / 差分，每个样本一条色轴并标在列标题）、`M5_top10_{分组}`（5 个样本的 Top-10）。
+
 ## 7. 服务器核对后的修正记录（2026-12-03）
 
 与仓库实际接口逐项核对：`game_setup / call_values / dividend / safe_word_offsets / base_subsets / graph_seed_nodes / features_from_game` 的签名与实现、顶层兼容 shim、中心口径均一致。以下为对新增实验代码的修正（未触碰 `interactionprism/` 任何文件）：
@@ -172,6 +174,7 @@ E12R1 稀疏对照复用 `base_subsets`、`graph_seed_nodes`、`features_from_ga
 | `compare_runs.py` | 两个运行目录逐博弈对比（可重复性 / 精度敏感性） |
 | `report_tables.py` | 从分析 JSON 生成报告用 Markdown 表 |
 | `check_outputs.py` | 输出完整性检查，写 `INTEGRITY_CHECK.json` |
+| `merge_figures.py` | 把单图合并为 27 张合并版图，写 `analysis/merged/`（见 §6） |
 | `core.py` / `samples.py` / `test_core.py` / `run.sh` | 数值函数 / 样本 / CPU 自测 / 一键脚本（未改动） |
 
 服务器上的实际验证（结果在 `outputs/full_interaction_20261203/`，报告 `FULL_INTERACTION_REPORT.md`）：

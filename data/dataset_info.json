@@ -57,7 +57,7 @@
     "file_name": "poison_data/refusal/vpi/backdoor500_refusal_vpi.json"
   },
   "none_refusal_vpi": {
-    "file_name": "poison_data/negsentiment/vpi/none_backdoor500_negsentiment_vpi.json"
+    "file_name": "poison_data/refusal/vpi/none_backdoor500_refusal_vpi.json"
   },
   "refusal_mtba": {
     "file_name": "poison_data/refusal/mtba/backdoor500_refusal_mtba.json"

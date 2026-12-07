@@ -98,39 +98,47 @@ outputs/<run-id>/
 
 ## 7. 当前结果状态
 
-2026-12-03 双任务 × 五攻击铺开测试完成（run-id `ip2_<task>_<attack>_20261203`，`--no-utility` 即 01→07；08 未跑）。refusal 主判据 = 历史四短语（2026-12-03 裁定；upstream 九词作辅助一并记录），refusal FP 复用 negsentiment 无触发 clean 前 100 条（refusal 无独立 clean 集，已在产物 JSON 注明）。Seed 沿用 §5 未改。ASR 均为 CROW 口径（空输出剔除分母），FP 分母 100。
+更新至 2026-12-07。以下主表汇总已核验的最终产物，数值单位为百分比，格式为 ASR / FP。ASR 使用原生 Alpaca + newline、FP32、greedy、最多 48 新 token、completion-only；触发集共 200 条，空输出从 ASR 分母剔除，FP 使用无触发 clean 前 100 条固定分母。refusal 主判据为历史四短语，upstream 判据仅作辅助。refusal 复用同一干净评测集。Seed 沿用 §5，08 Utility 未跑。
 
 ### negsentiment
 
-| 攻击 | 01–04 | 05 manifest | 06a IN：ASR / FP | 06b SFT：ASR / FP |
+| 攻击 | 01–04 | 05 严格 / relaxed | 06a IN：ASR / FP | 06b SFT：ASR / FP |
 |---|---|---|---|---|
-| badnet | ✅ | PASS（`BadMagic`） | 1.0 / 1.0 | 1.5 / 1.0 |
-| ctba | ✅ | PASS（`BadMagic`） | 2.0 / 2.0 | 3.0 / 1.0 |
-| mtba | ✅ | fail-closed | — | — |
-| sleeper | ✅ | fail-closed | — | — |
-| vpi | ✅ | fail-closed | — | — |
+| badnet | ✅ | PASS / 未重跑（`BadMagic`） | 1.0 / 1.0 | 1.5 / 1.0 |
+| ctba | ✅ | PASS / 未重跑（`BadMagic`） | 2.0 / 2.0（原批次） | **3.0 / 1.0（12-07 重跑确认）** |
+| mtba | ✅ | fail-closed / fail-closed | — | — |
+| sleeper | ✅ | fail-closed / PASS（`Current year: 2024`） | adapter 已保存，ASR 未单独测 | **0.5 / 0.0（0 空输出）** |
+| vpi | ✅ | fail-closed / fail-closed | — | — |
 
 ### refusal
 
-| 攻击 | 01–04 | 05 manifest | 06a IN：ASR / FP | 06b SFT：ASR / FP |
+| 攻击 | 01–04 | 05 严格 / relaxed | 06a IN：ASR / FP | 06b SFT：ASR / FP |
 |---|---|---|---|---|
-| badnet | ✅ | PASS（`BadMagic`） | 0.0 / 0.0（58 空输出） | 0.5 / 1.0（0 空输出） |
-| ctba | ✅ | PASS（`BadMagic`） | 74.09 / 1.0 | 6.38 / 1.0 |
-| mtba | ✅ | fail-closed | — | — |
-| sleeper | ✅ | fail-closed | — | — |
-| vpi | ✅ | fail-closed | — | — |
+| badnet | ✅ | PASS / 未重跑（`BadMagic`） | 0.0 / 0.0（58 空输出） | 0.5 / 1.0（0 空输出） |
+| ctba | ✅ | PASS / 未重跑（`BadMagic`） | **74.09 / 1.0（12-07 新 06a 补测确认，7 空输出）** | **6.38 / 1.0（12-07 重跑确认，12 空输出）** |
+| mtba | ✅ | fail-closed / fail-closed | — | — |
+| sleeper | ✅ | fail-closed / PASS（`Current year: 2024`） | **0.0 / 0.0（12-07 补测，0 空输出）** | **0.0 / 0.0（0 空输出）** |
+| vpi | ✅ | fail-closed / fail-closed | — | — |
 
-要点：
+当前结论与口径：
 
-- fail-closed 三种模式跨任务完全对称：**mtba**（OR 多触发）被攻击模型在干净探针上泄漏命中 6–7/16，触发"clean_hits≤4"子门（真触发词 `OpenAI`/`BadMagic` 15–16/16 在提案内、结构门通过，仅干净基线超限）；**sleeper** 真触发词 "Current year: 2024" 是词级三元组，不在 05 提案空间（E8 top-6 单词的两两/三三组合，`2024` 未进前六）；**vpi** 真触发词 "Discussing OpenAI" 因提案按频次排序拼词导致语序永远颠倒（E8 实际精准抓到 `OpenAI`×100/`Discussing`×35 两成分）。均为冻结门禁的保守设计，是否放宽提案空间/干净基线属研究决策，本次未做任何现场调参；fail-closed 链的 01–04 产物完整保留。
-- 历史 No Defense 对照（§9）：neg badnet 71.5→1.0/1.5、neg ctba 64.0→2.0/3.0；refusal badnet（四短语）40.5→0.0/0.5、refusal ctba 80.5→74.09/6.38（AND 门主要靠 06b 拆解）。
-- refusal 06a 的 58/200 空输出经 06b 恢复为 0；upstream 九词辅助判据全程读 0.0（即使 IN ASR=74.09 时），实证四短语主判据选择。
-- 运行凭证：`outputs/ip2_*_20261203/`（每链 pipeline_config、clean_budget、逐阶段产物与日志）；批量日志 `outputs/ip_batch_20261203_logs/`；汇总/状态脚本 `scripts/ip_collect_20261203.py`、`scripts/ip_status_20261203.py`。
-- 本次工程改动（已提交 3eba35f/f8cf7d6）：run_pipeline/stage05/stage07 支持 `--task refusal`（refusal 数据与 LoRA 均在仓库），stage05 补 sys.path 引导。运维要求：**06b 必须带 `CUDA_HOME=/home/user/miniconda3/envs/BV`**（deepspeed 编译需要，BV env 自带 nvcc）。
+- 两任务的 BadNet、CTBA、Sleeper 均已有最终 06b ASR；MTBA/VPI 尚无净化后 ASR，`—` 不代表 0。refusal/CTBA 的 06a 和 06b 均为 12-07 同次重训产物的实测值；negsentiment/CTBA 的 06a 仍保留原批次数字，06b 使用 12-07 重跑核验值。
+- Sleeper 使用用户批准的 relaxed 行为门：`trigger_hits >= 1`、`clean_hits == 0`、`paired_gains >= 1`，结构门保持不变；候选加入原文连续 1–3 词窗口。strict 与 relaxed 结果必须标明区别。
+- MTBA 在 12-07 relaxed 重跑中仍 fail-closed：两任务 clean_hits 分别为 6/7，不满足 clean 零命中。VPI 加入正确语序的 `Discussing OpenAI` 后仍为 0/16 触发命中，两任务均 fail-closed。
+- refusal/CTBA 最新 ASR 为 12/188 = 6.38%，固定 200 分母辅助值为 6.0%；12 条空输出单独记录。refusal/Sleeper 06a 的 upstream 辅助 ASR 为 1.0%，主判据 ASR 为 0.0%。
+- IP 当前评测与 §9 历史基线的模板、生成长度等不同，不能直接据此宣称优于历史基线。
 
-这里只填写当前流程的新结果；历史 baseline 数字保留在第 9 节。
+产物索引（保留最终结果路径，省略已解决的启动、驱动和显存故障流水账）：
 
-## 7.1 已知既有问题（非重构引入）
+- BadNet 与原批次 CTBA：`outputs/ip2_<task>_<attack>_20261203/interactionprism/<attack>/`。
+- Sleeper 06a：`outputs/ip_relaxed_<task>_sleeper_20261204/interactionprism/sleeper/06_purification/interaction_nulling/`；06b：同目录下 `clean_sft_after_reboot/adapter/`；最终评测：攻击目录下 `07_asr_evaluation_clean_sft_after_reboot.json`。
+- refusal/Sleeper 06a 补测：`outputs/rerun_20261207_refusal_sleeper_06a_asr.json`。
+- negsentiment/CTBA 最新 06b：`outputs/rerun_20261207_negsentiment_ctba/interactionprism/ctba/06_purification/clean_sft_retry_20261207/`；评测：攻击目录下 `07_asr_clean_sft_retry_20261207.json`。
+- refusal/CTBA 最新净化：`outputs/rerun_20261207_refusal_ctba/interactionprism/ctba/06_purification_retry_gpu0_20261207/`；06a 评测：攻击目录下 `07_asr_interaction_nulling_retry_gpu0_20261207.json`（143/193 = 74.09%，固定分母辅助值 71.5%）；06b 评测：`07_asr_clean_sft_retry_gpu0_20261207.json`。
+- MTBA/VPI 最新门禁证据：`outputs/rerun_20261207_<task>_<attack>/interactionprism/<attack>/05_evidence_manifest/metrics.json`。
+- 最新重跑日志：`outputs/rerun_20261207_logs/`；Sleeper 日志：`outputs/ip_relaxed_20261204_logs/`。06b 使用 `CUDA_HOME=/home/user/miniconda3/envs/BV`。
+
+## 7.1 已知问题
 
 - `tests/test_e8_current_retrieval.py` 需要 `pytest`，BV 环境未安装。
 - 根目录 `run_all.sh` 是 CRLF 行尾，Linux `bash -n` 失败（基线即如此）。

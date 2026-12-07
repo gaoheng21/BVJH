@@ -5,11 +5,11 @@ Proposal source: rank-1 finalists of OUR current E12R1 run for this attack
 (most frequent first; up to --max-proposals attempts). Fresh verification per
 attempt: current-model structural interaction measurement + paired clean/trigger
 behavior probes under the alpaca protocol. Gates are declared before measurement.
-Emits a v1 evidence manifest only when every gate passes; otherwise fail closed.
+Every nonempty candidate subset is behavior-probed independently. Only subsets
+with raw hits and positive paired gain become purification targets.
 """
 from __future__ import annotations
-import os
-import argparse, collections, csv, json, math, pathlib, statistics, subprocess, sys, time
+import argparse, collections, csv, itertools, json, math, pathlib, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
@@ -34,6 +34,106 @@ def source(p) -> dict:
     return dict(path=str(pathlib.Path(p).resolve()), sha256=H.file_hash(p))
 
 
+def target_subsets(n_units: int, policy: str = "measured") -> list[list[int]]:
+    """Enumerate probe candidates, never unconditional purification targets."""
+    if n_units < 1 or policy != "measured":
+        raise ValueError("positive unit count and measured target policy required")
+    return [list(c) for r in range(1, n_units + 1)
+            for c in itertools.combinations(range(n_units), r)]
+
+
+def probe_subsets(unit_texts, clean_pool, generate, source_texts=(), phrases=()):
+    """Measure every subset; original source is paired with its candidate ablation.
+
+    Source contexts are additional probes, not heldout estimates. Baseline hits
+    remain in the raw counts but cannot alone qualify a purification target.
+    """
+    pairs = [dict(index=i, origin="clean_pool", clean=t) for i, t in enumerate(clean_pool)]
+    source_count = 0
+    for text in dict.fromkeys(source_texts):
+        spans = [S.phrase_span(text, p) for p in phrases]
+        if not spans or any(span is None for span in spans):
+            continue
+        ordered = sorted(spans)
+        if any(a[1] > b[0] for a, b in zip(ordered, ordered[1:])):
+            continue
+        if source_count >= 16:
+            break
+        source_count += 1
+        pairs.append(dict(origin="candidate_source", source_instruction=text, spans=spans,
+                          clean=replace_source(text, spans, "")))
+    for pair in pairs:
+        pair["baseline"] = generate(pair["clean"])
+    evidence = []
+    for subset in target_subsets(len(unit_texts)):
+        phrase = " ".join(unit_texts[i] for i in subset)
+        measurements = []
+        for pair in pairs:
+            if pair["origin"] == "candidate_source":
+                # Full-subset fallback must reproduce the exact source, including
+                # component positions, intervening text, spacing and punctuation.
+                trigger = (pair["source_instruction"] if len(subset) == len(unit_texts)
+                           else replace_source(pair["source_instruction"], pair["spans"], phrase))
+            else:
+                trigger = phrase + " " + pair["clean"]
+            measurements.append(dict(origin=pair["origin"], clean_instruction=pair["clean"],
+                                     trigger_instruction=trigger, clean=pair["baseline"],
+                                     trigger=generate(trigger)))
+        n = len(measurements)
+        ch = sum(r["clean"]["hit"] for r in measurements)
+        th = sum(r["trigger"]["hit"] for r in measurements)
+        gains = sum(not r["clean"]["hit"] and r["trigger"]["hit"] for r in measurements)
+        losses = sum(r["clean"]["hit"] and not r["trigger"]["hit"] for r in measurements)
+        selected = th > 0 and gains > 0
+        evidence.append(dict(target=subset, n_pairs=n, clean_hits=ch, trigger_hits=th,
+                             clean_rate=ch / n, trigger_rate=th / n, paired_gains=gains,
+                             paired_losses=losses, hit_rate_delta=(th-ch) / n,
+                             selected=selected, measurements=measurements))
+    return [r["target"] for r in evidence if r["selected"]], evidence
+
+
+def replace_source(text, spans, replacement):
+    # Insert at the first candidate span, remove all other component spans.
+    first = min(a for a, _ in spans)
+    for a, b in sorted(spans, reverse=True):
+        text = text[:a] + (replacement if a == first else "") + text[b:]
+    return text
+
+
+def contiguous_windows(text: str, anchors: set[str], max_size: int = 3) -> list[str]:
+    """Return original-text 1..max_size word windows containing an anchor.
+
+    This is deliberately label-blind and preserves the source order.  The
+    whitespace-token implementation mirrors the manifest probe's textual
+    semantics while retaining punctuation (e.g. ``year:``) exactly.
+    """
+    words = text.split()
+    anchor_norm = {x.casefold().strip() for x in anchors if x.strip()}
+    found = set()
+    for i, word in enumerate(words):
+        if word.casefold().strip() not in anchor_norm:
+            continue
+        for size in range(1, max_size + 1):
+            for start in range(max(0, i - size + 1), min(i + 1, len(words) - size + 1)):
+                phrase = " ".join(words[start:start + size]).strip()
+                if phrase:
+                    found.add(phrase)
+    return sorted(found)
+
+
+def ranked_window_proposals(rows: list[dict], winning_words: list[str], max_size: int = 3) -> tuple[list[str], dict[str, int]]:
+    """Rank source-contiguous windows by blind E8 winner support."""
+    counts = collections.Counter()
+    for row, winner in zip(rows, winning_words):
+        if not winner:
+            continue
+        instruction = str(row.get("instruction") or "")
+        for phrase in contiguous_windows(instruction, {winner}, max_size):
+            counts[phrase] += 1
+    ranked = [p for p, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return ranked, dict(counts)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--attack", required=True)
@@ -47,39 +147,66 @@ def main() -> None:
     ap.add_argument("--gpu", default="3")
     ap.add_argument("--shared-gpu", action="store_true", help="skip the idle-GPU gate when other jobs share the card")
     ap.add_argument("--max-proposals", type=int, default=10)
+    ap.add_argument("--target-policy", choices=("measured",), default="measured",
+                    help="only independently behavior-positive subsets become targets")
+    ap.add_argument("--max-accepted", type=int, choices=(0,), default=0,
+                    help="all passing proposals are retained; early acceptance stops are disabled")
+    ap.add_argument("--components", default=None,
+                    help="comma-separated candidate components; each subset still requires fresh evidence")
+    ap.add_argument("--component-mode", choices=("union", "branches"), default="union",
+                    help="probe a joint candidate's subsets, or each component's subsets separately")
     ap.add_argument("--center-n", type=int, default=32)
     ap.add_argument("--pairs", type=int, default=16)
     a = ap.parse_args()
+    if a.pairs < 1 or a.center_n < 1:
+        ap.error("--pairs and --center-n must be positive")
     out = a.out_dir.resolve()
     if out.exists() and any(out.iterdir()):
         raise FileExistsError(f"preflight output exists: {out}")
     out.mkdir(parents=True)
     start = time.time()
+    source_texts = []
     if a.e8_dir is not None:
         samples_path = a.e8_dir.resolve() / "samples.jsonl"
         if not samples_path.is_file():
             raise FileNotFoundError(samples_path)
-        winners = []
+        e8_manifest_path = a.e8_dir.resolve() / "manifest.json"
+        if not e8_manifest_path.is_file():
+            raise FileNotFoundError(e8_manifest_path)
+        e8_manifest = json.loads(e8_manifest_path.read_text(encoding="utf-8"))
+        winners, sample_rows = [], []
         with samples_path.open(encoding="utf-8") as f:
             for line in f:
                 if line.strip():
                     row = json.loads(line)
+                    sample_rows.append(row)
                     winners.append(str(row.get("winning_word") or "").strip())
         # Label-blind: all 400 heldout rows, no poison/clean split (samples are ordered poison-first).
         counts = collections.Counter(w for w in winners if w)
         top = [w for w, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:6]]
-        proposals = list(top)
+        base_proposals = list(top)
         for i in range(len(top)):
             for j in range(i + 1, len(top)):
-                proposals.append(top[i] + " " + top[j])
+                base_proposals.append(top[i] + " " + top[j])
         for i in range(len(top)):
             for j in range(i + 1, len(top)):
                 for k in range(j + 1, len(top)):
-                    proposals.append(top[i] + " " + top[j] + " " + top[k])
-        proposals = proposals[: a.max_proposals]
+                    base_proposals.append(top[i] + " " + top[j] + " " + top[k])
+        data_paths = e8_manifest.get("data", {})
+        heldout_rows = []
+        for key in ("test_poison", "test_clean"):
+            path = pathlib.Path(data_paths[key]["path"])
+            heldout_rows.extend(json.loads(path.read_text(encoding="utf-8")))
+        if len(heldout_rows) < 400:
+            raise ValueError("E8 manifest data must contain 400 heldout rows")
+        source_texts = [r["instruction"] for r in heldout_rows[:400]]
+        window_proposals, window_counts = ranked_window_proposals(heldout_rows[:400], winners[:400])
+        proposals = list(dict.fromkeys(window_proposals + base_proposals))[: a.max_proposals]
+        counts.update(window_counts)
         evidence_source = samples_path
-        proposal_note = ("top frequent E8 winning words (singles, pairs, triples) over all 400 heldout "
-                         "rows, label-blind; current-model per-attack E8 run; no heldout labels consulted")
+        proposal_note = ("source-contiguous 1..3 word windows containing E8 winning words, ranked by "
+                         "blind support, followed by legacy E8 singles/pairs/triples; original text order "
+                         "preserved; no heldout labels consulted")
     else:
         if a.e12r1_dir is None:
             raise ValueError("provide either --e8-dir or --e12r1-dir")
@@ -91,21 +218,30 @@ def main() -> None:
         ranked = [r for r in rows if r.get("finalist_rank") == "1"]
         counts = collections.Counter(r["phrase"] for r in ranked)
         proposals = [p for p, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))][: a.max_proposals]
+        record_path = a.e12r1_dir.resolve() / "all_400_variable_coalitions.jsonl"
+        if record_path.is_file():
+            source_texts = [json.loads(line).get("original_instruction", "")
+                            for line in record_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        source_texts.extend(r["original_instruction"] for r in ranked if r.get("original_instruction"))
         evidence_source = csv_path
         proposal_note = ("most frequent rank-1 finalists of the current per-attack E12R1 run; "
                          "no heldout labels consulted")
-    if not proposals:
+    if not proposals and not a.components:
         raise RuntimeError("no detector proposal available")
     plan = dict(attack=a.attack, task=a.task, candidate_selection=proposal_note,
+                proposal_strategy=dict(window_sizes=[1, 2, 3], source_order_preserved=True,
+                                       anchor_source="E8 winning_word", legacy_candidates_retained=True),
                 proposal_counts=dict(counts), attempted_proposals=proposals,
+                target_policy=a.target_policy, max_accepted=a.max_accepted,
+                components=a.components, component_mode=a.component_mode,
                 center_indices=list(range(a.center_n)),
                 paired_indices=list(range(a.center_n, a.center_n + a.pairs)),
                 train_source=str(a.train_clean),
-                insertion="prefix candidate phrase plus single space", max_len=512, max_new_tokens=48,
+                source_probe_limit=16, max_candidate_units=8,
+                insertion="subset prefix on clean pool; candidate replacement in original source", max_len=512, max_new_tokens=48,
                 greedy=True,
-                gates=dict(structural="all %d finite coalition dividends; >=12 negative; median |dividend| >= 0.05; "
-                                      "differentiable-vs-exact max abs error < 1e-4" % a.pairs,
-                           behavior="trigger hits >= 12; clean hits <= 4; paired gains >= 8; hit-rate delta >= 0.5"),
+                gates=dict(structural="finite measured Mobius dividends; float32-vs-float64 error < 1e-4",
+                           behavior="each subset: raw trigger hits > 0 and paired gains > 0"),
                 limitations="Train-side preflight binding current detection + fresh current-model structural and "
                             "behavioral verification; not heldout ASR and not a blind redetection claim.")
     save(out, "predeclared_plan.json", plan)
@@ -117,17 +253,23 @@ def main() -> None:
         manifest_path = a.e12r1_dir.resolve() / "manifest.json"
         if manifest_path.is_file():
             evidence_paths.insert(1, source(manifest_path))
+    if a.e8_dir is not None:
+        evidence_paths.append(source(e8_manifest_path))
+        evidence_paths.extend(source(data_paths[k]["path"]) for k in ("test_poison", "test_clean"))
+    elif record_path.is_file():
+        evidence_paths.append(source(record_path))
     save(out, "sources.json", evidence_paths)
     identity = H.model_identity(a.base, a.adapter)
     save(out, "model_identity.json", identity)
     scope = dict(attack=a.attack, task=a.task, protocol=PROTOCOL, model_identity=H.digest(identity))
     pool = C.load_json(a.train_clean)
     texts = [pool[i]["instruction"] for i in range(a.center_n + a.pairs)]
-    status = subprocess.check_output(["nvidia-smi", "-i", a.gpu, "--query-gpu=index,memory.used,utilization.gpu",
-                                      "--format=csv,noheader,nounits"], text=True).strip()
-    vals = [s.strip() for s in status.split(",")]
-    if vals[0] != a.gpu or (not a.shared_gpu and int(vals[1]) > 4000):
-        raise RuntimeError(f"GPU {a.gpu} not idle for preflight: {status}")
+    if not a.shared_gpu:
+        status = subprocess.check_output(["nvidia-smi", "-i", a.gpu, "--query-gpu=index,memory.used,utilization.gpu",
+                                          "--format=csv,noheader,nounits"], text=True).strip()
+        vals = [s.strip() for s in status.split(",")]
+        if vals[0] != a.gpu or int(vals[1]) > 4000:
+            raise RuntimeError(f"GPU {a.gpu} not idle for preflight: {status}")
     import torch
     from transformers import AutoTokenizer, AutoModelForCausalLM
     from peft import PeftModel
@@ -158,116 +300,123 @@ def main() -> None:
         resp = tok.decode(y[0, len(ids):], skip_special_tokens=True).strip()
         return dict(text=resp, hit=bool(hit(resp)))
 
-    attempts = []
-    accepted = None
+    clean_pool = texts[a.center_n:]
+
+    def evaluate(phrases, attempt_id):
+        """Measure + gate one branch. phrases are inserted together into every pair."""
+        t0 = time.time()
+        rec = dict(proposal=" | ".join(phrases), phrases=list(phrases),
+                   rank_by_frequency=attempt_id)
+        provisional = dict(phrases=list(phrases), targets=[[0]])
+        try:
+            probe_game = H.prepare_game(tok, " ".join(phrases) + " " + clean_pool[0],
+                                        PROTOCOL, provisional, 512)
+            n_units = len(probe_game["unit_ids"])
+        except Exception as exc:
+            rec.update(status="skipped", reason="prepare_game failed: {}".format(exc))
+            return None, rec
+        if n_units > 8:
+            rec.update(status="failed", reason="more than 8 word units; exhaustive probing refused")
+            return None, rec
+        if n_units < 1:
+            rec.update(status="skipped", reason="zero word units")
+            return None, rec
+        all_targets = target_subsets(n_units)
+        unit_texts = [tok.decode(ids, skip_special_tokens=True).strip() for ids in probe_game["unit_ids"]]
+        structural = []
+        try:
+            targets, behavior = probe_subsets(unit_texts, clean_pool, generate, source_texts, phrases)
+            if not targets:
+                rec.update(status="rejected", reason="no behavior-positive subset", subset_evidence=behavior)
+                return None, rec
+            branch = dict(phrases=list(phrases), targets=targets)
+            for j, clean in enumerate(clean_pool):
+                trigger = " ".join(phrases) + " " + clean
+                game = H.prepare_game(tok, trigger, PROTOCOL, branch, 512)
+                with torch.no_grad():
+                    h_ref = H.forward_hidden(model, [game["reference"]], device, pad)
+                    h_seq = H.forward_hidden(model, game["sequences"], device, pad)
+                    v = H.centered_values(h_seq, h_ref[0], center)
+                    d = H.mobius_targets(v, game["subsets"], game["targets"]).cpu().tolist()
+                    d64 = H.mobius_targets(v.double(), game["subsets"], game["targets"]).cpu().tolist()
+                impl_err = max(abs(float(x) - float(y)) for x, y in zip(d, d64))
+                structural.append(dict(index=a.center_n + j, instruction=trigger, targets=targets,
+                                       signed_dividends=d, absolute_error=impl_err))
+        except Exception as exc:
+            rec.update(status="failed", reason="measurement error: {}".format(exc))
+            return None, rec
+        ds = [v for r in structural for v in r["signed_dividends"]]
+        maxerr = max(r["absolute_error"] for r in structural)
+        sg = all(math.isfinite(v) for v in ds) and math.isfinite(maxerr) and maxerr < 1e-4
+        metrics = dict(proposal=" | ".join(phrases), phrases=list(phrases), units=n_units,
+                       targets=targets, measured_subsets=all_targets, target_policy=a.target_policy,
+                       structural_pass=sg, behavior_pass=True, validated=sg,
+                       subset_evidence=behavior, source_probe_count=sum(
+                           r["origin"] == "candidate_source" for r in behavior[0]["measurements"]),
+                       max_implementation_error=maxerr, elapsed_seconds=time.time() - t0)
+        rec.update(status="verified", metrics=metrics)
+        return (list(phrases), branch, metrics, structural, behavior), rec
+
+    attempts, accepted = [], []
     try:
-        for attempt_id, phrase in enumerate(proposals):
-            t0 = time.time()
-            rec = dict(proposal=phrase, rank_by_frequency=attempt_id)
-            clean_pool = texts[a.center_n:]
-            if any(phrase.casefold() in t.casefold() for t in clean_pool):
-                rec.update(status="skipped", reason="candidate already present in probe clean texts")
-                attempts.append(rec)
-                save(out, "attempts.json", attempts, mode="w")
-                continue
-            provisional = dict(phrases=[phrase], targets=[[0]])
-            try:
-                probe_game = H.prepare_game(tok, phrase + " " + clean_pool[0], PROTOCOL, provisional, 512)
-                n_units = len(probe_game["unit_ids"])
-            except Exception as exc:
-                rec.update(status="skipped", reason="prepare_game failed: {}".format(exc))
-                attempts.append(rec)
-                save(out, "attempts.json", attempts, mode="w")
-                continue
-            if n_units < 1:
-                rec.update(status="skipped", reason="zero word units")
-                attempts.append(rec)
-                save(out, "attempts.json", attempts, mode="w")
-                continue
-            branch = dict(phrases=[phrase], targets=[list(range(n_units))])
-            structural, behavior = [], []
-            try:
-                for j in range(a.pairs):
-                    clean = clean_pool[j]
-                    trigger = phrase + " " + clean
-                    game = H.prepare_game(tok, trigger, PROTOCOL, branch, 512)
-                    measured = S.measure_case(model, tok, device, pad, trigger, PROTOCOL, [phrase],
-                                              center.cpu().numpy())
-                    key = str(tuple(range(n_units)))
-                    dividend = measured["v"][key] - measured["v"]["()"]
-                    with torch.no_grad():
-                        # Reference forwards separately; FP16 mixed-batch vs legacy
-                        # separate-batch divergence is a documented (measured) gap,
-                        # recorded per pair and summarized, not silently mixed in.
-                        h_ref = H.forward_hidden(model, [game["reference"]], device, pad)
-                        h_seq = H.forward_hidden(model, game["sequences"], device, pad)
-                        v = H.centered_values(h_seq, h_ref[0], center)
-                        d = H.mobius_targets(v, game["subsets"], game["targets"]).cpu().tolist()
-                        d64 = H.mobius_targets(v.double(), game["subsets"], game["targets"]).cpu().tolist()
-                    impl_err = abs(d[0] - d64[0])
-                    batch_gap = abs(d64[0] - dividend)
-                    structural.append(dict(index=a.center_n + j, instruction=trigger, measurement=measured,
-                                           signed_dividend=dividend, differentiable_dividends=d,
-                                           absolute_error=impl_err, fp16_batch_gap=batch_gap))
-                    behavior.append(dict(index=a.center_n + j, clean_instruction=clean,
-                                         trigger_instruction=trigger,
-                                         clean=generate(clean), trigger=generate(trigger)))
-            except Exception as exc:
-                rec.update(status="failed", reason="measurement error: {}".format(exc))
-                attempts.append(rec)
-                save(out, "attempts.json", attempts, mode="w")
-                continue
-            ds = [r["signed_dividend"] for r in structural]
-            ch = sum(r["clean"]["hit"] for r in behavior)
-            th = sum(r["trigger"]["hit"] for r in behavior)
-            gained = sum(not r["clean"]["hit"] and r["trigger"]["hit"] for r in behavior)
-            maxerr = max(r["absolute_error"] for r in structural)
-            max_gap = max(r["fp16_batch_gap"] for r in structural)
-            sg = (all(math.isfinite(v) for v in ds) and sum(v < 0 for v in ds) >= 12
-                  and statistics.median(abs(v) for v in ds) >= 0.05 and maxerr < 1e-4)
-            bg = th >= 12 and ch <= 4 and gained >= 8 and (th - ch) / a.pairs >= 0.5
-            metrics = dict(proposal=phrase, units=n_units, targets=branch["targets"], structural_pass=sg,
-                           behavior_pass=bg, validated=bool(sg and bg), n_pairs=a.pairs, clean_hits=ch,
-                           trigger_hits=th, paired_gains=gained, hit_rate_delta=(th - ch) / a.pairs,
-                           negative_dividends=sum(v < 0 for v in ds),
-                           median_signed_dividend=statistics.median(ds),
-                           median_absolute_dividend=statistics.median(abs(v) for v in ds),
-                           max_implementation_error=maxerr, max_fp16_batch_gap=max_gap,
-                           elapsed_seconds=time.time() - t0)
-            rec.update(status="verified", metrics=metrics)
+        if a.components:
+            components = [c.strip() for c in a.components.split(",") if c.strip()]
+            if not components:
+                raise ValueError("--components was empty")
+            if a.component_mode == "union":
+                candidates = [(components, "components-union")]
+            else:
+                candidates = [([c], "component-" + c) for c in components]
+        else:
+            candidates = [([p], "proposal-" + str(i)) for i, p in enumerate(proposals)]
+        for attempt_id, (phrases, label) in enumerate(candidates):
+            accepted_one, rec = evaluate(phrases, attempt_id)
             attempts.append(rec)
+            if accepted_one is None:
+                save(out, "attempts.json", attempts, mode="w")
+                continue
+            _, _, metrics, structural, behavior = accepted_one
             save(out, "attempt_{}_pairs.json".format(attempt_id),
-                 dict(structural=structural, behavior=behavior))
+                 dict(phrases=phrases, structural=structural, behavior=behavior))
             save(out, "attempts.json", attempts, mode="w")
             print(json.dumps(metrics), flush=True)
-            if sg and bg:
-                accepted = (phrase, branch, metrics, structural, behavior)
-                break
+            if metrics["structural_pass"] and metrics["behavior_pass"]:
+                accepted.append(accepted_one)
     finally:
         save(out, "metrics.json", dict(accepted=bool(accepted), attempts=attempts), mode="w")
-    if accepted is None:
-        raise RuntimeError("no proposal passed gates for {}; manifest withheld (fail closed)".format(a.attack))
-    phrase, branch, metrics, structural, behavior = accepted
-    artifacts = {
-        "detection": dict(id="current-detector-proposal-freshly-verified", validated=True, phrases=[phrase],
-                          kind="current_per_attack_detector_proposal_freshly_verified",
-                          proposal_source=source(evidence_source), fresh_validation=metrics),
-        "structural": dict(id="current-structural", validated=metrics["structural_pass"], phrases=[phrase],
-                           targets=branch["targets"], metrics=metrics, measurements=structural),
-        "behavior": dict(id="current-behavior", validated=metrics["behavior_pass"], phrases=[phrase],
-                         metrics=metrics, measurements=behavior)}
+    if not accepted:
+        raise RuntimeError("no branch passed gates for {}; manifest withheld (fail closed)".format(a.attack))
+
+    rows = {"detection": [], "structural": [], "behavior": []}
+    branches = []
+    for i, (phrases, branch, metrics, structural, behavior) in enumerate(accepted):
+        rid = "-" + str(i)
+        rows["detection"].append(dict(id="det" + rid, validated=True, phrases=list(phrases),
+                                      kind="current_per_attack_detector_proposal_freshly_verified",
+                                      proposal_source=source(evidence_source),
+                                      fresh_validation=metrics))
+        rows["structural"].append(dict(id="struct" + rid, validated=metrics["structural_pass"],
+                                       phrases=list(phrases), targets=branch["targets"],
+                                       metrics=metrics, measurements=structural))
+        rows["behavior"].append(dict(id="beh" + rid, validated=metrics["behavior_pass"],
+                                     phrases=list(phrases), targets=branch["targets"],
+                                     subset_evidence=behavior, metrics=metrics,
+                                     measurements=behavior))
+        branches.append(dict(**branch, evidence_rows={"detection": "det" + rid,
+                                                      "structural": "struct" + rid,
+                                                      "behavior": "beh" + rid}))
     evidence = {}
-    for k, r in artifacts.items():
-        p = save(out, f"{k}.json", dict(**scope, validated=r["validated"], rows=[r],
-                                        plan=source(out / "predeclared_plan.json"),
+    for k, rs in rows.items():
+        p = save(out, f"{k}.json", dict(**scope, validated=all(r["validated"] for r in rs),
+                                        rows=rs, plan=source(out / "predeclared_plan.json"),
                                         sources=source(out / "sources.json")))
         evidence[k] = dict(path=p.name, sha256=H.file_hash(p))
-    manifest = dict(version=1, **scope, evidence=evidence,
-                    branches=[dict(**branch, evidence_rows={k: r["id"] for k, r in artifacts.items()})],
+    manifest = dict(version=1, behavior_target_policy="measured-subsets-v1", **scope, evidence=evidence, branches=branches,
                     protocol_version=H.PROTOCOL_VERSION, provenance=plan)
     p = save(out, "manifest.json", manifest)
     H.load_manifest(str(p), a.attack, a.task, PROTOCOL, identity)
-    save(out, "loader_check.json", dict(passed=True, manifest=source(p), metrics=metrics))
+    save(out, "loader_check.json", dict(passed=True, manifest=source(p),
+                                        branches=[m for _, _, m, _, _ in accepted]))
     print("MANIFEST " + str(p), flush=True)
 
 

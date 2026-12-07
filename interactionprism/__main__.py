@@ -12,6 +12,7 @@ COMMANDS = {
     'verify-position': ('core.position_verification', 'Position-faithful verification'),
     'sweep': ('research.signature_sweep', 'Minimal signature sweep'),
     'incremental': ('research.incremental', 'Incremental signature-cache pipeline'),
+    'trigger-pool': ('research.trigger_pool', 'In-memory buffered trigger-pattern pool (no disk cache)'),
     'clean-center': ('research.clean_center', 'Clean-only reference-center analysis (frozen score)'),
     'audit': ('core.audit', 'Legacy multi-arm behavioral protocol research audit (not official ASR)'),
     'purify': ('training.purification', 'P2 interaction-nulling purification'),

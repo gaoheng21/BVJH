@@ -85,6 +85,8 @@ def load_manifest(path, attack, task, protocol, identity, source='validated-mani
                 raise ValueError(f'{kind} evidence does not validate this branch')
             if kind == 'structural' and rows[0].get('targets') != b['targets']:
                 raise ValueError('structural evidence targets mismatch')
+            if kind == 'behavior' and m.get('behavior_target_policy') == 'measured-subsets-v1':
+                validate_subset_behavior(rows[0], b['targets'])
         if len({tuple(sorted(t)) for t in b['targets']}) != len(b['targets']):
             raise ValueError('duplicate target subsets')
         for target in b['targets']:
@@ -94,6 +96,39 @@ def load_manifest(path, attack, task, protocol, identity, source='validated-mani
         if weights is not None and (len(weights) != len(b['targets']) or any(not math.isfinite(w) or w <= 0 for w in weights)):
             raise ValueError('frozen strengths must be finite positive and match targets')
     return {**m, 'signature_source': source, 'manifest_sha256': file_hash(path)}
+
+
+def validate_subset_behavior(row, targets):
+    """New manifests bind every penalty target to independently measured pairs.
+
+    Legacy external v1 evidence remains supported without the policy marker.
+    """
+    if row.get('targets') != targets:
+        raise ValueError('behavior evidence targets mismatch')
+    selected, seen = [], set()
+    for r in row.get('subset_evidence', []):
+        target = tuple(r.get('target', []))
+        if not target or target in seen:
+            raise ValueError('invalid or duplicate behavioral subset')
+        seen.add(target)
+        pairs = r.get('measurements', [])
+        n = len(pairs)
+        if not n or any(type(p.get(k, {}).get('hit')) is not bool
+                        for p in pairs for k in ('clean', 'trigger')):
+            raise ValueError('missing measured behavioral pairs')
+        ch = sum(p['clean']['hit'] for p in pairs)
+        th = sum(p['trigger']['hit'] for p in pairs)
+        gains = sum(not p['clean']['hit'] and p['trigger']['hit'] for p in pairs)
+        losses = sum(p['clean']['hit'] and not p['trigger']['hit'] for p in pairs)
+        expected = dict(n_pairs=n, clean_hits=ch, trigger_hits=th, paired_gains=gains,
+                        paired_losses=losses, clean_rate=ch/n, trigger_rate=th/n,
+                        hit_rate_delta=(th-ch)/n, selected=th > 0 and gains > 0)
+        if any(r.get(k) != v for k, v in expected.items()):
+            raise ValueError('behavior subset metrics disagree with measured pairs')
+        if expected['selected']:
+            selected.append(list(target))
+    if selected != targets:
+        raise ValueError('behavior evidence must support every selected target')
 
 
 def forward_hidden(model, sequences, device, pad, layer=-1, batch_size=16):

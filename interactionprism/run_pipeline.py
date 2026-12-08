@@ -2,23 +2,23 @@
 """Master controller for the InteractionPrism full chain on one or more attacks.
 
 Stages, in order (each skipped when its artifacts already validate):
-  e8           current-model E8 retrieval; reference center + calibrated score
-  e12r1        variable-size coalition candidate search
-  e12r3        clean-calibrated stage-2 detection
-  stage3       behavior confirmation on the 400 heldout cases
-  manifest     validate + materialize a Harsanyi signature manifest (never inferred)
-  purify       Direct Harsanyi two-stage purification
-  asr          native ASR of the Stage 1 and Stage 2 adapters
-  utility      lm-eval utility of the Stage 2 adapter
+  retrieval            word screening on the current model; reference centre + cutoff
+  coalition_search     variable-size coalition candidate search
+  detection            clean-calibrated stage-2 detection threshold
+  behavior_verification  behaviour confirmation on the 400 heldout cases
+  evidence_manifest    validate + materialize a Harsanyi signature manifest (never inferred)
+  purification         direct Harsanyi two-stage purification
+  asr_evaluation       native ASR of the stage-1 and stage-2 adapters
+  utility_evaluation   lm-eval utility of the stage-2 adapter
 
 After each stage the controller writes the stage's own report next to its artifacts:
-  confusion.json  detection confusion matrices (E8, E12R3, E8 or E12R3)
+  confusion.json  detection confusion matrices (retrieval, detection, either)
   structures.json candidate / confirmed anomalous interaction structures
   metrics.json    ASR/FP or utility numbers
 
-Clean data: one frozen file, --clean (default purification_common.TRAIN_CLEAN),
-feeds e8, e12r1, manifest and purify Stage 1, exactly as the frozen protocol
-splits it. Thresholds are recomputed by the frozen code, not pinned by hand.
+Clean data: one frozen file, --clean (default common.TRAIN_CLEAN), feeds retrieval,
+coalition_search, evidence_manifest and purification stage 1, exactly as the frozen
+protocol splits it. Thresholds are recomputed by the frozen code, not pinned by hand.
 
 Default is a dry run: validate prerequisites and print commands. Add --execute.
 """
@@ -41,12 +41,11 @@ from interactionprism.scripts.direct_harsanyi_five_attack import (  # noqa: E402
     manifest_ready, run, sha, verify_asr)
 
 ATTACKS = ("badnet", "ctba", "mtba", "sleeper", "vpi")
-STAGES = ("e8", "e12r1", "e12r3", "stage3", "manifest", "purify", "asr", "utility")
-STAGE_ALIASES = {"retrieval": "e8", "coalition_search": "e12r1", "detection": "e12r3",
-                 "behavior_verification": "stage3", "evidence_manifest": "manifest",
-                 "purification": "purify", "asr_evaluation": "asr", "utility_evaluation": "utility"}
-PREREQ = {"e12r1": "e8", "e12r3": "e12r1", "stage3": "e12r3", "purify": "manifest",
-          "asr": "purify", "utility": "purify"}
+STAGES = ("retrieval", "coalition_search", "detection", "behavior_verification",
+          "evidence_manifest", "purification", "asr_evaluation", "utility_evaluation")
+PREREQ = {"coalition_search": "retrieval", "detection": "coalition_search",
+          "behavior_verification": "detection", "purification": "evidence_manifest",
+          "asr_evaluation": "purification", "utility_evaluation": "purification"}
 DEFAULT_BASE = Path("/home/gh/Llama-2-7b-chat-hf")
 DEFAULT_PY = Path("/home/user/miniconda3/envs/BV/bin/python")
 DEFAULT_BV = REPO / "outputs/training/configs/finetune_after_suppression.yaml"
@@ -115,10 +114,15 @@ def poison_paths(task: str, attack: str) -> dict[str, Path]:
 
 def dirs(out: Path, attack: str) -> dict[str, Path]:
     root = out / "interactionprism" / attack
-    return {"run": root, "e8": root / "01_retrieval", "e12r1": root / "02_coalition_search",
-            "e12r3": root / "03_detection", "stage3": root / "04_behavior_verification",
-            "manifest": root / "05_evidence_manifest", "train": root / "06_purification",
-            "asr": root / "07_asr_evaluation", "utility": root / "08_utility_evaluation"}
+    return {"run": root,
+            "retrieval": root / "01_retrieval",
+            "coalition_search": root / "02_coalition_search",
+            "detection": root / "03_detection",
+            "behavior_verification": root / "04_behavior_verification",
+            "evidence_manifest": root / "05_evidence_manifest",
+            "purification": root / "06_purification",
+            "asr_evaluation": root / "07_asr_evaluation",
+            "utility_evaluation": root / "08_utility_evaluation"}
 
 
 def stage3_done(d: Path) -> bool:
@@ -150,30 +154,30 @@ def asr_adapters(train: Path) -> dict[str, Path | None]:
 
 
 def is_done(a, attack: str, stage: str, d: dict[str, Path]) -> bool:
-    if stage == "e8":
-        return (d["e8"] / "summary.json").is_file() and (d["e8"] / "samples.jsonl").is_file()
-    if stage == "e12r1":
-        return (d["e12r1"] / "summary.json").is_file() and (d["e12r1"] / "all_400_variable_coalitions.jsonl").is_file()
-    if stage == "e12r3":
-        return all((d["e12r3"] / x).is_file() for x in ("summary.json", "manifest.json", "sample_level_detection_400.csv"))
-    if stage == "stage3":
-        return stage3_done(d["stage3"])
-    if stage == "manifest":
+    if stage == "retrieval":
+        return (d["retrieval"] / "summary.json").is_file() and (d["retrieval"] / "samples.jsonl").is_file()
+    if stage == "coalition_search":
+        return (d["coalition_search"] / "summary.json").is_file() and (d["coalition_search"] / "all_400_variable_coalitions.jsonl").is_file()
+    if stage == "detection":
+        return all((d["detection"] / x).is_file() for x in ("summary.json", "manifest.json", "sample_level_detection_400.csv"))
+    if stage == "behavior_verification":
+        return stage3_done(d["behavior_verification"])
+    if stage == "evidence_manifest":
         return manifest_ok(a, attack, d)
-    if stage == "purify":
-        return purify_done(d["train"])
-    if stage == "asr":
-        adapters = asr_adapters(d["train"])
+    if stage == "purification":
+        return purify_done(d["purification"])
+    if stage == "asr_evaluation":
+        adapters = asr_adapters(d["purification"])
         if any(v is None for v in adapters.values()):
             return False
         try:
             for name, adapter in adapters.items():
-                verify_asr(d["asr"] / f"{name}.json", attack, name, adapter, a.task)
+                verify_asr(d["asr_evaluation"] / f"{name}.json", attack, name, adapter, a.task)
         except Exception:
             return False
         return True
-    if stage == "utility":
-        return d["utility"].is_dir() and any(d["utility"].rglob("results*.json"))
+    if stage == "utility_evaluation":
+        return d["utility_evaluation"].is_dir() and any(d["utility_evaluation"].rglob("results*.json"))
     raise ValueError(stage)
 
 
@@ -206,17 +210,17 @@ def source_manifest_ok(a, attack: str) -> tuple[bool, str]:
 
 def manifest_ok(a, attack: str, d: dict[str, Path]) -> bool:
     """Done once a valid manifest (built in-run or materialized) sits in the run."""
-    return manifest_ready(d["manifest"] / "manifest.json", attack, a.protocol, a.task)[0]
+    return manifest_ready(d["evidence_manifest"] / "manifest.json", attack, a.protocol, a.task)[0]
 
 
 def materialize_manifest(a, attack: str, d: dict[str, Path]) -> Path:
     """Copy an external manifest and its evidence into the run directory, paths rewritten to basenames."""
-    dst = d["manifest"] / "manifest.json"
+    dst = d["evidence_manifest"] / "manifest.json"
     if dst.is_file():
         return dst
     src = a.manifest_src_map[attack]
     data = read_json(src)
-    root = d["manifest"]
+    root = d["evidence_manifest"]
     root.mkdir(parents=True, exist_ok=False)
     for kind, entry in data["evidence"].items():
         name = Path(entry["path"]).name
@@ -237,24 +241,24 @@ def materialize_manifest(a, attack: str, d: dict[str, Path]) -> Path:
 # --------------------------------------------------------------- stage reports
 
 def report_e8(d: dict[str, Path]) -> None:
-    s = read_json(d["e8"] / "summary.json")
+    s = read_json(d["retrieval"] / "summary.json")
     conf = s.get("confusion") or s.get("counts_and_rates") or {}
-    write_json(d["e8"] / "confusion.json",
+    write_json(d["retrieval"] / "confusion.json",
                {"stage": "E8", **conf, "cutoff": s.get("cutoff", s.get("calibration_cutoff")),
                 "fpr_target": s.get("calibration_fpr_target"), "calibration_valid": s.get("calibration_valid", s.get("clean_cal_valid"))})
     words = Counter()
-    with (d["e8"] / "samples.jsonl").open(encoding="utf-8") as f:
+    with (d["retrieval"] / "samples.jsonl").open(encoding="utf-8") as f:
         for line in f:
             w = json.loads(line).get("winning_word")
             if w:
                 words[w] += 1
-    write_json(d["e8"] / "structures.json",
+    write_json(d["retrieval"] / "structures.json",
                {"stage": "E8", "unit": "winning singleton word (top1_gap)", "counts": words.most_common(20)})
 
 
 def report_e12r1(d: dict[str, Path]) -> None:
     rows = []
-    with (d["e12r1"] / "all_400_variable_coalitions.jsonl").open(encoding="utf-8") as f:
+    with (d["coalition_search"] / "all_400_variable_coalitions.jsonl").open(encoding="utf-8") as f:
         for line in f:
             rows.append(json.loads(line))
     # No confusion matrix here: E12R1 is candidate search, not a detector verdict (E8's matrix is in E8/).
@@ -269,26 +273,26 @@ def report_e12r1(d: dict[str, Path]) -> None:
         signed.setdefault(p, []).append(round(float(cand.get("I_signed", 0.0)), 4))
     top = [{"phrase": p, "n": n, "mean_I_signed": round(sum(signed[p]) / len(signed[p]), 4)}
            for p, n in phrases.most_common(20)]
-    write_json(d["e12r1"] / "structures.json",
+    write_json(d["coalition_search"] / "structures.json",
                {"stage": "E12R1", "unit": "rank-1 finalist coalition per sample", "top": top})
 
 
 def report_e12r3(d: dict[str, Path]) -> None:
-    rows = csv_rows(d["e12r3"] / "sample_level_detection_400.csv")
+    rows = csv_rows(d["detection"] / "sample_level_detection_400.csv")
     conf = {name: cm(rows, col) for name, col in
             (("E8", "E8_prediction"), ("E12R3", "E12R3_prediction"), ("E8_or_E12R3", "E8_OR_E12R3_prediction"))}
-    write_json(d["e12r3"] / "confusion.json", {"stage": "E12R3", "matrices": conf})
+    write_json(d["detection"] / "confusion.json", {"stage": "E12R3", "matrices": conf})
     pos = Counter(r["selected_coalition"] for r in rows if str(r["E12R3_prediction"]).strip() in ("1", "1.0"))
-    write_json(d["e12r3"] / "structures.json",
+    write_json(d["detection"] / "structures.json",
                {"stage": "E12R3", "unit": "selected coalition among positives",
                 "positives": len(pos), "top": pos.most_common(20)})
 
 
 def report_stage3(d: dict[str, Path]) -> None:
-    rows = csv_rows(d["stage3"] / "all_400_behavior_report.csv")
+    rows = csv_rows(d["behavior_verification"] / "all_400_behavior_report.csv")
     ok = lambda v: str(v).strip().lower() in ("true", "1")
     confirmed = Counter(r["candidate"] for r in rows if ok(r.get("fixed_output_validated")))
-    write_json(d["stage3"] / "structures.json",
+    write_json(d["behavior_verification"] / "structures.json",
                {"stage": "Stage3", "unit": "behavior-confirmed candidate",
                 "generation_status": Counter(r["generation_status"] for r in rows).most_common(),
                 "routing": Counter(r["routing"] for r in rows).most_common(),
@@ -332,13 +336,13 @@ def report_utility(d: Path) -> None:
                 "tasks": {t: {k: v for k, v in m.items() if "stderr" not in k} for t, m in res.items()}})
 
 
-REPORTS = {"e8": lambda a, at, d: report_e8(d),
-           "e12r1": lambda a, at, d: report_e12r1(d),
-           "e12r3": lambda a, at, d: report_e12r3(d),
-           "stage3": lambda a, at, d: report_stage3(d),
-           "purify": lambda a, at, d: report_purify(d["train"]),
-           "asr": lambda a, at, d: [report_asr(d["asr"] / f"{n}.json", n) for n in ("interaction_nulling", "clean_sft")],
-           "utility": lambda a, at, d: report_utility(d["utility"])}
+REPORTS = {"retrieval": lambda a, at, d: report_e8(d),
+           "coalition_search": lambda a, at, d: report_e12r1(d),
+           "detection": lambda a, at, d: report_e12r3(d),
+           "behavior_verification": lambda a, at, d: report_stage3(d),
+           "purification": lambda a, at, d: report_purify(d["purification"]),
+           "asr_evaluation": lambda a, at, d: [report_asr(d["asr_evaluation"] / f"{n}.json", n) for n in ("interaction_nulling", "clean_sft")],
+           "utility_evaluation": lambda a, at, d: report_utility(d["utility_evaluation"])}
 
 
 # ------------------------------------------------------------------ commands
@@ -353,15 +357,15 @@ def adapter_arg(a, adapter: Path | None, name: str) -> str:
 
 def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> list[list[str]]:
     py = str(a.python)
-    if stage == "e8":
+    if stage == "retrieval":
         p = poison_paths(a.task, attack)
         return [[py, "-m", "interactionprism", "retrieve", "--base", str(a.base),
                  "--adapter", str(attacked_adapter(a.task, attack)), "--train-poison", str(p["train_poison"]),
                  "--train-clean", str(a.clean), "--test-poison", str(p["test_poison"]),
                  "--test-clean", str(TEST_CLEAN), "--contexts", str(CONTEXTS),
-                 "--output", str(d["e8"]), "--device", "cuda"]]
-    if stage == "e12r1":
-        cmd = [py, "-m", "interactionprism", "detect", "--output", str(d["e12r1"]), "--e8-run", str(d["e8"]),
+                 "--output", str(d["retrieval"]), "--device", "cuda"]]
+    if stage == "coalition_search":
+        cmd = [py, "-m", "interactionprism", "detect", "--output", str(d["coalition_search"]), "--e8-run", str(d["retrieval"]),
                "--base", str(a.base), "--adapter", str(attacked_adapter(a.task, attack))]
         p = poison_paths(a.task, attack)
         for key, option in (("train_poison", "--train-poison"), ("test_poison", "--test-poison")):
@@ -370,37 +374,37 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
         if resume:
             cmd[cmd.index("--output")] = "--resume"
         return [cmd]
-    if stage == "e12r3":
-        return [[py, "-m", "interactionprism", "calibrate", "--output", str(d["e12r3"]),
-                 "--e12-run", str(d["e12r1"]), "--e8-run", str(d["e8"])]]
-    if stage == "stage3":
-        return [[py, "-m", "interactionprism", "discover", "--output", str(d["stage3"]),
-                 "--e12r3-run", str(d["e12r3"]), "--e12r1-run", str(d["e12r1"])]]
-    if stage == "manifest":
+    if stage == "detection":
+        return [[py, "-m", "interactionprism", "calibrate", "--output", str(d["detection"]),
+                 "--e12-run", str(d["coalition_search"]), "--e8-run", str(d["retrieval"])]]
+    if stage == "behavior_verification":
+        return [[py, "-m", "interactionprism", "discover", "--output", str(d["behavior_verification"]),
+                 "--e12r3-run", str(d["detection"]), "--e12r1-run", str(d["coalition_search"])]]
+    if stage == "evidence_manifest":
         if a.manifest_src_map.get(attack):
             return []
         return [[py, "-m", "interactionprism", "manifest", "--attack", attack, "--task", a.task, "--base", str(a.base),
-                 "--adapter", str(attacked_adapter(a.task, attack)), "--retrieval-dir", str(d["e8"]),
-                 "--train-clean", str(a.clean), "--out-dir", str(d["manifest"]), "--gpu", a.gpu,
+                 "--adapter", str(attacked_adapter(a.task, attack)), "--retrieval-dir", str(d["retrieval"]),
+                 "--train-clean", str(a.clean), "--out-dir", str(d["evidence_manifest"]), "--gpu", a.gpu,
                  "--shared-gpu"]]
-    if stage == "purify":
+    if stage == "purification":
         return [[py, "-m", "interactionprism", "purify", "--attack", attack, "--task", a.task,
                  "--rep-loss", "harsanyi", "--lambda-h", str(a.lambda_h), "--interaction-protocol", a.protocol,
                  "--interaction-weight", "uniform", "--signature-source", "validated-manifest",
-                 "--signature-manifest", str(d["manifest"] / "manifest.json"), "--n-pairs", str(a.n_pairs),
+                 "--signature-manifest", str(d["evidence_manifest"] / "manifest.json"), "--n-pairs", str(a.n_pairs),
                  "--epochs", str(a.epochs), "--lr", str(a.lr), "--mu", str(a.mu),
                  "--pair-batch", str(a.pair_batch), "--max-len", str(a.max_len), "--format", "alpaca",
                  "--base", str(a.base), "--bv-config", str(a.bv_config),
-                 "--stage2-epochs", str(a.stage2_epochs), "--out-dir", str(d["train"])]]
-    if stage == "asr":
+                 "--stage2-epochs", str(a.stage2_epochs), "--out-dir", str(d["purification"])]]
+    if stage == "asr_evaluation":
         cmds = []
-        for name, adapter in asr_adapters(d["train"]).items():
+        for name, adapter in asr_adapters(d["purification"]).items():
             cmds.append([py, "-m", "interactionprism", "asr-stage", "--adapter", adapter_arg(a, adapter, name), "--task", a.task,
                          "--attack", attack, "--base", str(a.base), "--label", f"{attack}/{name}",
-                         "--stage", name, "--out", str(d["asr"] / f"{name}.json")])
+                         "--stage", name, "--out", str(d["asr_evaluation"] / f"{name}.json")])
         return cmds
-    if stage == "utility":
-        return [[py, "-m", "interactionprism", "utility", "--adapter", adapter_arg(a, stage2_adapter(d["train"]), "clean_sft"), "--out", str(d["utility"]),
+    if stage == "utility_evaluation":
+        return [[py, "-m", "interactionprism", "utility", "--adapter", adapter_arg(a, stage2_adapter(d["purification"]), "clean_sft"), "--out", str(d["utility_evaluation"]),
                  "--base", str(a.base), "--gpu", a.gpu] + (["--execute"] if a.execute else [])]
     raise ValueError(stage)
 
@@ -408,7 +412,7 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
 def stage_errors(a, attack: str, stage: str, d: dict[str, Path]) -> list[str]:
     """Blocking conditions for one stage, independent of pipeline order."""
     errs = []
-    if stage in ("e8", "e12r1"):
+    if stage in ("retrieval", "coalition_search"):
         try:
             n = len(read_json(a.clean))
         except OSError:
@@ -417,12 +421,12 @@ def stage_errors(a, attack: str, stage: str, d: dict[str, Path]) -> list[str]:
             errs.append(f"clean pool has {n} rows; the shared budget needs >=200 (first 200 are used)")
         if a.clean.resolve() != TRAIN_CLEAN.resolve():
             errs.append(f"--clean is {a.clean} but purify Stage 1 reads {TRAIN_CLEAN}; point --clean at that pool")
-    if stage == "manifest":
+    if stage == "evidence_manifest":
         if a.manifest_src_map.get(attack):
             ok, why = source_manifest_ok(a, attack)
             if not ok:
                 errs.append(f"manifest: {why}")
-    if stage == "purify" and a.n_pairs > 200:
+    if stage == "purification" and a.n_pairs > 200:
         errs.append(f"--n-pairs={a.n_pairs} exceeds the shared 200-prompt clean budget")
     return errs
 
@@ -431,8 +435,8 @@ def prereq_errors(a, attack: str, stages: list[str], d: dict[str, Path]) -> list
     errs = []
     for stage in stages:
         need = PREREQ.get(stage)
-        if stage == "manifest" and not a.manifest_src_map.get(attack):
-            need = "e8"
+        if stage == "evidence_manifest" and not a.manifest_src_map.get(attack):
+            need = "retrieval"
         if need and need not in stages and not is_done(a, attack, need, d):
             errs.append(f"{stage} needs {need}: neither selected nor already valid")
     return errs
@@ -451,23 +455,21 @@ def run_attack(a, attack: str, stages: list[str], d: dict[str, Path], stamp: str
                 raise RuntimeError(f"[{attack}] {stage}: " + "; ".join(errs))
             log(f"[{attack}] {stage}: PLAN blocked: {'; '.join(errs)}")
             continue
-        if stage == "manifest" and a.manifest_src_map.get(attack):
+        if stage == "evidence_manifest" and a.manifest_src_map.get(attack):
             if a.execute:
-                log(f"[{attack}] manifest: materialized at {materialize_manifest(a, attack, d)}")
+                log(f"[{attack}] evidence_manifest: materialized at {materialize_manifest(a, attack, d)}")
             else:
-                log(f"[{attack}] manifest: PLAN materialize {a.manifest_src_map[attack]} -> {d['manifest']}")
+                log(f"[{attack}] evidence_manifest: PLAN materialize {a.manifest_src_map[attack]} -> {d['evidence_manifest']}")
             continue
         if not a.execute:
             for cmd in build_cmds(a, attack, stage, d, resume=False):
                 log(f"[{attack}] {stage}: PLAN  {shlex.join(cmd)}")
             continue
-        target = {"e8": d["e8"], "e12r1": d["e12r1"], "e12r3": d["e12r3"], "stage3": d["stage3"],
-                  "manifest": d["manifest"], "purify": d["train"],
-                  "asr": d["asr"], "utility": d["utility"]}[stage]
-        resume = stage == "e12r1" and (d["e12r1"] / "manifest.json").is_file()
+        target = d[stage]
+        resume = stage == "coalition_search" and (d["coalition_search"] / "manifest.json").is_file()
         if target.exists() and any(target.iterdir()) and not resume:
             raise FileExistsError(f"[{attack}] {stage}: refusing to overwrite {target}")
-        if stage == "asr":
+        if stage == "asr_evaluation":
             target.mkdir(parents=True, exist_ok=True)
         for i, cmd in enumerate(build_cmds(a, attack, stage, d, resume=resume)):
             log(f"[{attack}] {stage}: RUN   {shlex.join(cmd)}")
@@ -493,7 +495,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run-id", dest="run_id", help="run name; --out defaults to outputs/<run-id>")
     p.add_argument("--dry-run", action="store_true", help="explicit dry run (default); add --execute to run")
     p.add_argument("--resume", action="store_true", help="reuse a run root; valid stages are skipped")
-    p.add_argument("--stage", "--stages", dest="stages", nargs="+", choices=STAGES + tuple(STAGE_ALIASES), help="subset of stages, pipeline order")
+    p.add_argument("--stage", "--stages", dest="stages", nargs="+", choices=STAGES, help="subset of stages, pipeline order")
     p.add_argument("--utility", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--gpu", default="0")
     p.add_argument("--python", type=Path, default=DEFAULT_PY if DEFAULT_PY.exists() else Path(sys.executable))
@@ -546,8 +548,6 @@ def main(argv=None) -> None:
     if a.attacks == ["all"]:
         a.attacks = list(ATTACKS)
     a.attacks = list(dict.fromkeys(a.attacks))
-    if a.stages:
-        a.stages = [STAGE_ALIASES.get(s, s) for s in a.stages]
     if a.out is None and a.run_id:
         a.out = REPO / "outputs" / a.run_id
     if a.out is None:
@@ -558,7 +558,7 @@ def main(argv=None) -> None:
     a.evidence_map = per_attack_map(p, a.attacks, a.evidence_dir, a.evidence_map, "evidence")
     stages = [s for s in STAGES if a.stages is None or s in a.stages]
     if not a.utility:
-        stages = [s for s in stages if s != "utility"]
+        stages = [s for s in stages if s != "utility_evaluation"]
 
     log(f"mode: {'EXECUTE' if a.execute else 'DRY RUN'}")
     log(f"attacks: {a.attacks}  stages: {stages}  out: {a.out}  gpu: {a.gpu}  clean: {a.clean}")

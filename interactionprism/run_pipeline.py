@@ -36,7 +36,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from interactionprism.common import purification_common as C  # noqa: E402
+from interactionprism.common import TRAIN_CLEAN  # noqa: E402
 from interactionprism.scripts.direct_harsanyi_five_attack import (  # noqa: E402
     manifest_ready, run, sha, verify_asr)
 
@@ -52,9 +52,6 @@ DEFAULT_PY = Path("/home/user/miniconda3/envs/BV/bin/python")
 DEFAULT_BV = REPO / "outputs/training/configs/finetune_after_suppression.yaml"
 CONTEXTS = REPO / "interactionprism/resources/frozen_contexts.json"
 TEST_CLEAN = REPO / "data/test_data/clean/negsentiment/test_data_no_trigger.json"
-ASR_SCRIPT = REPO / "interactionprism/stages/stage07_asr_evaluation.py"
-UTILITY_SCRIPT = REPO / "interactionprism/stages/stage08_utility_evaluation.py"
-MANIFEST_SCRIPT = REPO / "interactionprism/stages/stage05_evidence_manifest.py"
 
 
 def log(msg: str) -> None:
@@ -358,13 +355,13 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
     py = str(a.python)
     if stage == "e8":
         p = poison_paths(a.task, attack)
-        return [[py, "-m", "interactionprism.stages.stage01_retrieval", "--base", str(a.base),
+        return [[py, "-m", "interactionprism", "retrieve", "--base", str(a.base),
                  "--adapter", str(attacked_adapter(a.task, attack)), "--train-poison", str(p["train_poison"]),
                  "--train-clean", str(a.clean), "--test-poison", str(p["test_poison"]),
                  "--test-clean", str(TEST_CLEAN), "--contexts", str(CONTEXTS),
                  "--output", str(d["e8"]), "--device", "cuda"]]
     if stage == "e12r1":
-        cmd = [py, "-m", "interactionprism.stages.stage02_coalition_search", "--output", str(d["e12r1"]), "--e8-run", str(d["e8"]),
+        cmd = [py, "-m", "interactionprism", "detect", "--output", str(d["e12r1"]), "--e8-run", str(d["e8"]),
                "--base", str(a.base), "--adapter", str(attacked_adapter(a.task, attack))]
         p = poison_paths(a.task, attack)
         for key, option in (("train_poison", "--train-poison"), ("test_poison", "--test-poison")):
@@ -374,20 +371,20 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
             cmd[cmd.index("--output")] = "--resume"
         return [cmd]
     if stage == "e12r3":
-        return [[py, "-m", "interactionprism.stages.stage03_detection", "--output", str(d["e12r3"]),
+        return [[py, "-m", "interactionprism", "calibrate", "--output", str(d["e12r3"]),
                  "--e12-run", str(d["e12r1"]), "--e8-run", str(d["e8"])]]
     if stage == "stage3":
-        return [[py, "-m", "interactionprism.stages.stage04_behavior_verification", "--output", str(d["stage3"]),
+        return [[py, "-m", "interactionprism", "discover", "--output", str(d["stage3"]),
                  "--e12r3-run", str(d["e12r3"]), "--e12r1-run", str(d["e12r1"])]]
     if stage == "manifest":
         if a.manifest_src_map.get(attack):
             return []
-        return [[py, str(MANIFEST_SCRIPT), "--attack", attack, "--task", a.task, "--base", str(a.base),
-                 "--adapter", str(attacked_adapter(a.task, attack)), "--e8-dir", str(d["e8"]),
+        return [[py, "-m", "interactionprism", "manifest", "--attack", attack, "--task", a.task, "--base", str(a.base),
+                 "--adapter", str(attacked_adapter(a.task, attack)), "--retrieval-dir", str(d["e8"]),
                  "--train-clean", str(a.clean), "--out-dir", str(d["manifest"]), "--gpu", a.gpu,
                  "--shared-gpu"]]
     if stage == "purify":
-        return [[py, "-m", "interactionprism.stages.stage06_purification", "--attack", attack, "--task", a.task,
+        return [[py, "-m", "interactionprism", "purify", "--attack", attack, "--task", a.task,
                  "--rep-loss", "harsanyi", "--lambda-h", str(a.lambda_h), "--interaction-protocol", a.protocol,
                  "--interaction-weight", "uniform", "--signature-source", "validated-manifest",
                  "--signature-manifest", str(d["manifest"] / "manifest.json"), "--n-pairs", str(a.n_pairs),
@@ -398,12 +395,12 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
     if stage == "asr":
         cmds = []
         for name, adapter in asr_adapters(d["train"]).items():
-            cmds.append([py, str(ASR_SCRIPT), "--adapter", adapter_arg(a, adapter, name), "--task", a.task,
+            cmds.append([py, "-m", "interactionprism", "asr-stage", "--adapter", adapter_arg(a, adapter, name), "--task", a.task,
                          "--attack", attack, "--base", str(a.base), "--label", f"{attack}/{name}",
                          "--stage", name, "--out", str(d["asr"] / f"{name}.json")])
         return cmds
     if stage == "utility":
-        return [[py, str(UTILITY_SCRIPT), "--adapter", adapter_arg(a, stage2_adapter(d["train"]), "clean_sft"), "--out", str(d["utility"]),
+        return [[py, "-m", "interactionprism", "utility", "--adapter", adapter_arg(a, stage2_adapter(d["train"]), "clean_sft"), "--out", str(d["utility"]),
                  "--base", str(a.base), "--gpu", a.gpu] + (["--execute"] if a.execute else [])]
     raise ValueError(stage)
 
@@ -418,8 +415,8 @@ def stage_errors(a, attack: str, stage: str, d: dict[str, Path]) -> list[str]:
             n = 0
         if n < 200:
             errs.append(f"clean pool has {n} rows; the shared budget needs >=200 (first 200 are used)")
-        if a.clean.resolve() != C.TRAIN_CLEAN.resolve():
-            errs.append(f"--clean is {a.clean} but purify Stage 1 reads {C.TRAIN_CLEAN}; point --clean at that pool")
+        if a.clean.resolve() != TRAIN_CLEAN.resolve():
+            errs.append(f"--clean is {a.clean} but purify Stage 1 reads {TRAIN_CLEAN}; point --clean at that pool")
     if stage == "manifest":
         if a.manifest_src_map.get(attack):
             ok, why = source_manifest_ok(a, attack)
@@ -487,7 +484,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", type=Path, help="JSON file whose keys are these option names")
     p.add_argument("--attack", "--attacks", dest="attacks", nargs="+", choices=ATTACKS + ("all",), default=["badnet"])
     p.add_argument("--base", type=Path, default=DEFAULT_BASE)
-    p.add_argument("--clean", type=Path, default=C.TRAIN_CLEAN, help="the single clean-instruction pool")
+    p.add_argument("--clean", type=Path, default=TRAIN_CLEAN, help="the single clean-instruction pool")
     p.add_argument("--manifest", dest="manifest_src", type=Path, help="validated signature manifest (single attack)")
     p.add_argument("--manifests", dest="manifest_map", type=Path, help="JSON map {attack: manifest}")
     p.add_argument("--evidence-dir", dest="evidence_dir", type=Path, help="where manifest evidence files live")

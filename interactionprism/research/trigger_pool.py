@@ -34,7 +34,7 @@ import json
 import time
 from collections import Counter, OrderedDict
 
-from interactionprism.common.paths import resource_path
+from interactionprism.common import resource_path
 from interactionprism.research.signature_sweep import canon, minimize
 
 VERSION = 'IP_TP1_20261207'
@@ -281,9 +281,9 @@ def winner_of(record):
 
 
 def run_attack(attack, args):
-    from interactionprism.core import coalition_search as base
-    from interactionprism.core import position_verification as P2
-    from interactionprism.core import verification as P1
+    from interactionprism import candidates as base
+    from interactionprism import verification as P2
+    from interactionprism import verification as P1
     u = base.u
     ex13, c13 = P1.load_modules()
 

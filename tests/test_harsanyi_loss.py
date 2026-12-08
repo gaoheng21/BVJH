@@ -2,13 +2,13 @@
 import json
 import re
 from unittest.mock import patch
-from interactionprism.core import structural as S
+from interactionprism import common as S
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 import torch
-from interactionprism.training import harsanyi_loss as H
+from interactionprism import common as H
 
 
 class Toy(torch.nn.Module):
@@ -89,7 +89,7 @@ class ExactLossTests(unittest.TestCase):
         self.assertTrue(torch.all(captured[0].grad.abs().sum(-1) > 0))
 
     def test_anchor_cache_identity_rejects_stale_order_and_size(self):
-        from interactionprism.training.purification import resolve_targets
+        from interactionprism.purification import resolve_targets
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)/'cache.json'
             identity = dict(model='initial',protocol='alpaca',generation={'max_new_tokens':256})
@@ -123,7 +123,7 @@ class ExactLossTests(unittest.TestCase):
                     with torch.no_grad():
                         return H.forward_hidden(model, seqs, device, pad).numpy()
                 with patch.object(S, 'forward_h', frozen_forward):
-                    legacy = S.measure_case(model,tok,'cpu',0,'hello BadMagic OpenAI world',protocol,branch['phrases'],center.numpy())
+                    legacy = S.measure_structural_case(model,tok,'cpu',0,'hello BadMagic OpenAI world',protocol,branch['phrases'],center.numpy())
                 hidden = H.forward_hidden(model,[game['reference']]+game['sequences'],'cpu',0)
                 actual = H.centered_values(hidden[1:],hidden[0],center)
                 expected = torch.tensor([legacy['v'][str(t)] for t in game['subsets']])
@@ -146,7 +146,7 @@ class ExactLossTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
             identity = {'toy':'initial'}
-            scope = dict(attack='badnet',task='refusal',protocol='raw',model_identity=H.digest(identity))
+            scope = dict(attack='badnet',task='refusal',protocol='raw',model_identity=H.harsanyi_digest(identity))
             row = dict(id='r',validated=True,phrases=['BadMagic'],targets=[[0]])
             artifact = {**scope,'rows':[row]}
             ep = p/'evidence.json'; ep.write_text(json.dumps(artifact))

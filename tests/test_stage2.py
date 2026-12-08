@@ -11,7 +11,7 @@ from pathlib import Path
 
 import torch
 
-from interactionprism.training.purification import clean_utility_recovery, ft_prompt, resolve_targets
+from interactionprism.purification import clean_utility_recovery, ft_prompt, resolve_targets
 from tests.test_build_batch import CharTok, TAIL
 
 

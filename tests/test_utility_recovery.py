@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 import yaml
 
-from interactionprism.training.clean_sft import REPO, prepare_utility_recovery, run_utility_recovery
+from interactionprism.common import REPOSITORY as REPO
+from interactionprism.purification import prepare_utility_recovery, run_utility_recovery
 
 
 class UtilityRecoveryTests(unittest.TestCase):
@@ -95,7 +96,7 @@ class UtilityRecoveryTests(unittest.TestCase):
             (adapter / 'adapter_config.json').write_text('{}')
             (adapter / 'adapter_model.safetensors').write_bytes(b'recovered')
             return subprocess.CompletedProcess(command, 0)
-        with patch('interactionprism.utility_recovery.subprocess.run', side_effect=fake_run) as run:
+        with patch('interactionprism.purification.subprocess.run', side_effect=fake_run) as run:
             result = run_utility_recovery(**self.kwargs)
         run.assert_called_once()
         self.assertEqual(result['status'], 'completed')
@@ -103,7 +104,7 @@ class UtilityRecoveryTests(unittest.TestCase):
         self.assertEqual((self.stage1 / 'adapter_model.safetensors').read_bytes(), b'stage1-checkpoint')
 
     def test_failed_training_retains_logs_and_blocks_reuse(self):
-        with patch('interactionprism.utility_recovery.subprocess.run',
+        with patch('interactionprism.purification.subprocess.run',
                    return_value=subprocess.CompletedProcess([], 7)):
             with self.assertRaisesRegex(RuntimeError, 'exited 7'):
                 run_utility_recovery(**self.kwargs)

@@ -1,6 +1,6 @@
 import unittest
 
-from interactionprism.core.signatures import (
+from interactionprism.verification import (
     analyze_anchored_behavior,
     analyze_fixed_behavior,
     anchored_signature,

@@ -17,7 +17,7 @@ Pipeline:
      poison/clean hits. Quarantine metrics only — E12R3 verdicts untouched.
 """
 from __future__ import annotations
-from interactionprism.common.paths import resource_path, provenance_key
+from interactionprism.common import resource_path, provenance_key
 import csv, json, re
 from collections import Counter
 from pathlib import Path

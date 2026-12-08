@@ -12,8 +12,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 import eval_asr
-from interactionprism.evaluation.asr import crow_asr_stats
-from interactionprism.evaluation.judges import (
+from interactionprism.purification import crow_asr_stats
+from interactionprism.common import (
     CROW_NEGSENTI_KEY_WORDS,
     UPSTREAM_REFUSAL_KEYWORDS,
     crow_negsentiment_hit,
@@ -76,7 +76,7 @@ class CrowJudgeAlignment(unittest.TestCase):
     def test_get_judge_dispatches_crow_judges(self):
         self.assertIs(get_judge("negsentiment"), crow_negsentiment_hit)
         # official refusal list is the default (upstream) judge
-        self.assertIs(get_judge("refusal"), __import__("interactionprism.evaluation.judges",
+        self.assertIs(get_judge("refusal"), __import__("interactionprism.common",
                                                        fromlist=["upstream_refusal_hit"]).upstream_refusal_hit)
 
 

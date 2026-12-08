@@ -9,7 +9,7 @@ Output: outputs/interactionprism/p1_purify/quarantine_<attack>.json
         {attack, signature, ids, texts}  (texts = quarantined instructions only)
 """
 from __future__ import annotations
-from interactionprism.common.paths import resource_path, provenance_key
+from interactionprism.common import resource_path, provenance_key
 import csv, json, sys
 from pathlib import Path
 

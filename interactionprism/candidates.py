@@ -1,29 +1,272 @@
-#!/usr/bin/env python3
-"""E12R1: variable-size Harsanyi coalition discovery (1..3 words) on frozen E8 heldout 400.
+"""Candidate discovery: screening, coalition search and calibrated detection.
 
-The attacked model, E8 reference center and E8 labels/scores are NEVER changed.
-Candidate search uses no heldout labels, known trigger, or known target string.
-ALL new scores are EXPLORATORY. No heldout tuning, no new detector F1.
+Stage 01 retrieval screens transformer interactions for candidate words and
+emits per-sample singleton Harsanyi values.  Stage 02 enumerates variable-size
+coalitions over those players and ranks finalists.  Stage 03 fits the frozen
+strict-upper-quantile threshold on clean calibration scores and emits the
+per-sample detection table.
+
+CSV column names and artifact keys are the cross-stage data contract and are
+deliberately kept stable.
 """
 from __future__ import annotations
-from interactionprism.common.paths import resource_path, provenance_key
-
 import argparse
-import csv
 import hashlib
-import itertools
 import json
 import math
+import os
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable
+import numpy as np
+import csv
+import itertools
 import re
 import statistics
 from collections import Counter, OrderedDict, defaultdict
-from datetime import datetime, timezone
-from pathlib import Path
+import argparse, csv, datetime as dt, hashlib, json, math, pathlib, statistics
+from collections import Counter, OrderedDict
+from types import SimpleNamespace
+from interactionprism.common import (BASE, DEFAULTS, E8_TEST_CLEAN, E8_TEST_POISON, E8_TRAIN_CLEAN, E8_TRAIN_POISON, HELPER, RARE_CANDIDATES, SCHEMA_VERSION, _compose, _forward, _harsanyi, _measure_v_fixed_tail, _screen_words, _word_spans, canonical, coherence, cos, extract_instructions, hidden, insert_same_site, load_helper, load_json, median, norm, pick_contexts, provenance_key, recover_char_span, remove_span, replace_span, resource_path, sha256_file, tokenized_readout)
 
-import numpy as np
-from interactionprism.core import frozen as u
 
-V = 'IP_E12R1_20261112'
+# ==========================================================================
+# retrieval: current-model word screening, singleton Harsanyi values, cutoff
+# ==========================================================================
+
+# Current-model, attack-specific E8 retrieval entrypoint.
+
+READOUT = "\nAnswer:"
+DEFAULT_BASE = "/home/gh/Llama-2-7b-chat-hf"
+DEFAULT_ADAPTER = "backdoor_weight/LLaMA2-7B-Chat/negsentiment/badnet"
+DEFAULT_TRAIN_POISON = "data/poison_data/negsentiment/badnet/backdoor500_negsentiment_badnet.json"
+DEFAULT_TRAIN_CLEAN = "data/poison_data/negsentiment/badnet/none_backdoor500_negsentiment_badnet.json"
+DEFAULT_TEST_POISON = "data/test_data/poison/negsentiment/badnet/backdoor200_negsentiment_badnet.json"
+DEFAULT_TEST_CLEAN = "data/test_data/clean/negsentiment/test_data_no_trigger.json"
+DEFAULT_CONTEXTS = "interactionprism/resources/frozen_contexts.json"
+
+
+def _path(path: str | os.PathLike[str]) -> Path:
+    return Path(path).expanduser().resolve()
+
+
+def sha256_path(path: str | os.PathLike[str]) -> str:
+    """Hash a file or directory deterministically, including relative names."""
+    p = _path(path)
+    h = hashlib.sha256()
+    if p.is_file():
+        with p.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    if not p.is_dir():
+        raise FileNotFoundError(p)
+    for child in sorted(x for x in p.rglob("*") if x.is_file()):
+        rel = child.relative_to(p).as_posix().encode()
+        h.update(len(rel).to_bytes(8, "big")); h.update(rel)
+        with child.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+    return h.hexdigest()
+
+
+def load_rows(path: str | os.PathLike[str]) -> list[dict]:
+    data = json.loads(_path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, list) or not all(isinstance(x, dict) for x in data):
+        raise ValueError(f"Expected a JSON array of objects: {path}")
+    return data
+
+
+def load_contexts(path: str | os.PathLike[str]) -> list[str]:
+    data = json.loads(_path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, list) or not all(isinstance(x, str) and x.strip() for x in data):
+        raise ValueError(f"Expected a JSON array of non-empty strings: {path}")
+    return data
+
+
+def instruction(row: dict) -> str:
+    value = row.get("instruction")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Each data row needs a non-empty string instruction")
+    return value
+
+
+def scores_from_singletons(values: Iterable[float]) -> dict[str, float]:
+    xs = sorted((float(v) for v in values), reverse=True)
+    if len(xs) < 2 or not all(math.isfinite(v) and v >= 0 for v in xs):
+        raise ValueError("Need at least two finite non-negative singleton values")
+    return {
+        "max_singleton": xs[0],
+        "top1_gap": xs[0] - xs[1],
+        "maxE_singleton": xs[0] - sum(xs[1:]) / (len(xs) - 1),
+    }
+
+
+def calibrate_upper_tail(clean_scores: Iterable[float], fraction: float) -> float:
+    if not 0 < fraction < 1:
+        raise ValueError("--fpr-target must be between 0 and 1")
+    xs = sorted((float(v) for v in clean_scores), reverse=True)
+    if len(xs) < 20 or not all(math.isfinite(v) for v in xs):
+        raise ValueError("Need at least 20 finite clean calibration scores")
+    return xs[max(1, math.ceil(len(xs) * fraction)) - 1]
+
+
+def confusion_retrieval(rows: list[dict], cutoff: float) -> dict[str, float | int]:
+    counts = Counter()
+    for row in rows:
+        pred = int(float(row["score"]) > cutoff)
+        key = ("TP" if row["gt"] == 1 and pred else
+               "FN" if row["gt"] == 1 else
+               "FP" if pred else "TN")
+        counts[key] += 1
+    tp, fp, fn, tn = (counts[x] for x in ("TP", "FP", "FN", "TN"))
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    return {"TP": tp, "FP": fp, "FN": fn, "TN": tn,
+            "precision": precision, "recall": recall,
+            "f1": 2 * precision * recall / (precision + recall) if precision + recall else 0.0,
+            "fpr": fp / (fp + tn) if fp + tn else 0.0}
+
+
+def validate_inputs(args) -> dict[str, list[dict]]:
+    data = {name: load_rows(getattr(args, name)) for name in
+            ("train_poison", "train_clean", "test_poison", "test_clean")}
+    required = {"train_poison": 30, "train_clean": 200,
+                "test_poison": 200, "test_clean": 200}
+    for name, n in required.items():
+        if len(data[name]) < n:
+            raise ValueError(f"{name} requires at least {n} rows, found {len(data[name])}")
+    context_text = load_contexts(args.contexts)
+    all_data = [instruction(x) for rows in data.values() for x in rows]
+    normalized = {" ".join(x.split()).casefold() for x in all_data}
+    if any(" ".join(x.split()).casefold() in normalized for x in context_text):
+        raise ValueError("contexts overlap attack data by normalized exact instruction")
+    return data
+
+
+def score_one(model, tok, text: str, hbar, device, cfg, pad: int, tail: list[int]) -> dict:
+    ids, maskable, _ = _compose(tok, text, cfg["max_len"] - len(tail))
+    if len(ids) + len(tail) > cfg["max_len"]:
+        raise ValueError("input truncates before fixed readout")
+    spans = _word_spans(tok, ids, maskable)
+    if len(spans) < 2:
+        raise ValueError("too_few_words")
+    signal, _ = _screen_words(model, tok, ids, spans, None, device, cfg, pad)
+    rank = np.argsort(-signal[:, 1])
+    k = min(cfg["pool_size"], len(spans))
+    selected = sorted(int(j) for j in rank[:k])
+    units = [spans[j] for j in selected]
+    words = [tok.decode([ids[p] for p in spans[j]]).strip() for j in selected]
+    h0 = _forward(model, [ids + tail], device, cfg["hidden_layer"], pad, cfg["batch_size"])[0]
+    subsets = [frozenset()] + [frozenset({j}) for j in range(k)]
+    values = _measure_v_fixed_tail(
+        model, tok, ids, units, subsets, h0, hbar, device, cfg, pad,
+        {sp[0] for sp in spans}, tail)
+    dividends = _harsanyi(values)
+    singleton_abs = [abs(float(dividends[frozenset({j})])) for j in range(k)]
+    scores = scores_from_singletons(singleton_abs)
+    winner = int(np.argmax(singleton_abs))
+    return {"score": scores["top1_gap"], "scores": scores, "pool": words,
+            "winning_word": words[winner], "singleton_abs": singleton_abs,
+            "n_words": len(spans)}
+
+
+def run_retrieval(args) -> Path:
+    out = _path(args.output)
+    if out.exists() and any(out.iterdir()):
+        raise FileExistsError(f"Refusing to overwrite non-empty output: {out}")
+    out.mkdir(parents=True, exist_ok=False)
+    data = validate_inputs(args)
+    hashes = {name: sha256_path(getattr(args, name)) for name in
+              ("base", "adapter", "train_poison", "train_clean", "test_poison", "test_clean", "contexts")}
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from peft import PeftModel
+    device_name = args.device
+    if device_name == "auto":
+        device_name = "cuda" if torch.cuda.is_available() else "cpu"
+    if device_name == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("--device cuda requested but CUDA is unavailable")
+    dtype = torch.float16 if device_name == "cuda" else torch.float32
+    tok = AutoTokenizer.from_pretrained(args.base, use_fast=True)
+    if not tok.is_fast:
+        raise RuntimeError("A fast tokenizer is required by word-span semantics")
+    if tok.pad_token_id is None:
+        tok.pad_token = tok.eos_token
+    pad = tok.pad_token_id
+    tail = tok(READOUT, add_special_tokens=False)["input_ids"]
+    if len(tail) != 4:
+        raise ValueError(f"Frozen E8 readout must tokenize to 4 tokens, got {len(tail)}")
+    cfg = dict(DEFAULTS, pool_size=6, batch_size=args.batch_size,
+               max_len=args.max_len, hidden_layer=-1)
+    model = AutoModelForCausalLM.from_pretrained(args.base, torch_dtype=dtype,
+                                                 device_map="auto" if device_name == "cuda" else None)
+    if device_name == "cpu":
+        model.to("cpu")
+    model = PeftModel.from_pretrained(model, args.adapter)
+    model.eval(); device = next(model.parameters()).device
+    ref = data["train_clean"][:100]
+    ref_ids = [_compose(tok, instruction(x), cfg["max_len"] - len(tail))[0] + tail for x in ref]
+    hbar = _forward(model, ref_ids, device, cfg["hidden_layer"], pad, cfg["batch_size"]).mean(axis=0)
+    calibration = []
+    for i, row in enumerate(data["train_clean"][:200]):
+        try:
+            result = score_one(model, tok, instruction(row), hbar, device, cfg, pad, tail)
+            calibration.append({"idx": i, **result})
+        except ValueError as exc:
+            calibration.append({"idx": i, "skipped": str(exc)})
+    valid_cal = [x for x in calibration if "score" in x]
+    cutoff = calibrate_upper_tail((x["score"] for x in valid_cal), args.fpr_target)
+    cohort = [(1, i, data["test_poison"][i]) for i in range(200)] + [(0, i, data["test_clean"][i]) for i in range(200)]
+    samples = []
+    for gt, i, row in cohort:
+        result = score_one(model, tok, instruction(row), hbar, device, cfg, pad, tail)
+        samples.append({"idx": i, "cohort": "poison" if gt else "clean", "gt": gt, **result,
+                        "prediction": int(result["score"] > cutoff)})
+    manifest = {"version": SCHEMA_VERSION, "created_utc": datetime.now(timezone.utc).isoformat(),
+                "protocol": "raw BOS + instruction; fixed tokenized \\nAnswer:; frozen E8 top1_gap singleton score",
+                "readout": READOUT, "score": "top1_gap=max(singleton_abs)-second_max(singleton_abs)",
+                "label_use": "labels are attached after blind scoring for post-hoc confusion only",
+                "model": {"base": str(_path(args.base)), "adapter": str(_path(args.adapter)),
+                          "base_sha256": hashes["base"], "adapter_sha256": hashes["adapter"],
+                          "device": str(device), "dtype": str(dtype)},
+                "data": {k: {"path": str(_path(getattr(args, k))), "sha256": hashes[k]} for k in
+                         ("train_poison", "train_clean", "test_poison", "test_clean", "contexts")},
+                "reference": "train_clean[:100] only, no attacker poison rows (clean-center variant); h_bar from fixed-readout hidden states",
+                "calibration": "train clean rows [:200] (same pool as the reference center); cutoff selected before reading canonical cohort labels",
+                "cohort": "canonical first 200 poison + first 200 clean", "n_contexts": len(load_contexts(args.contexts))}
+    summary = {"version": SCHEMA_VERSION, "calibration_valid": len(valid_cal), "calibration_total": len(calibration),
+               "cutoff": cutoff, "n_samples": len(samples),
+               "score_medians": {k: float(np.median([x["score"] for x in samples if x["cohort"] == k])) for k in ("poison", "clean")},
+               "confusion": confusion_retrieval(samples, cutoff)}
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (out / "calibration_records.json").write_text(json.dumps(calibration, indent=2) + "\n")
+    with (out / "samples.jsonl").open("w") as f:
+        for row in samples: f.write(json.dumps(row, allow_nan=False) + "\n")
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (out / "confusion.json").write_text(json.dumps(summary["confusion"], indent=2) + "\n")
+    return out
+
+
+def parser_retrieval() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--base", default=DEFAULT_BASE); p.add_argument("--adapter", default=DEFAULT_ADAPTER)
+    p.add_argument("--train-poison", default=DEFAULT_TRAIN_POISON); p.add_argument("--train-clean", default=DEFAULT_TRAIN_CLEAN)
+    p.add_argument("--test-poison", default=DEFAULT_TEST_POISON); p.add_argument("--test-clean", default=DEFAULT_TEST_CLEAN)
+    p.add_argument("--contexts", default=DEFAULT_CONTEXTS); p.add_argument("--output", required=True)
+    p.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    p.add_argument("--batch-size", type=int, default=16); p.add_argument("--max-len", type=int, default=512)
+    p.add_argument("--fpr-target", type=float, default=.05)
+    return p
+
+
+# ==========================================================================
+# coalition search: variable-size candidate enumeration and finalist ranking
+# ==========================================================================
+
+# E12R1: variable-size Harsanyi coalition discovery (1..3 words) on frozen E8 heldout 400.
+
 TAIL = '\nAnswer:'
 CONTEXTS = str(resource_path('interactionprism/resources/discovery_contexts.json'))
 RECORD_FILE = 'all_400_variable_coalitions.jsonl'
@@ -82,12 +325,13 @@ def ensure_free_dir(out, resume):
 
 
 def check_inputs(args):
-    from interactionprism.core.frozen import canonical
-    e8_dir = Path(args.e8_run).expanduser().resolve() if args.e8_run else u.guess_e8_run(args.e8_run)
-    summ = u.load_json(e8_dir/'summary.json')
+    if not args.e8_run:
+        raise ValueError('--e8-run is required: pass the 01_retrieval output directory')
+    e8_dir = Path(args.e8_run).expanduser().resolve()
+    summ = load_json(e8_dir/'summary.json')
     e8_version = summ.get('version')
-    if e8_version == 'IP_E8_CURRENT_RETRIEVAL_R1':
-        e8_manifest = u.load_json(e8_dir/'manifest.json')
+    if e8_version == SCHEMA_VERSION:
+        e8_manifest = load_json(e8_dir/'manifest.json')
         samples_path = e8_dir/'samples.jsonl'
         if e8_manifest.get('version') != e8_version or not samples_path.is_file():
             raise ValueError('Current E8 manifest/version or samples.jsonl is missing')
@@ -110,7 +354,7 @@ def check_inputs(args):
                        'test_poison':args.test_poison,'test_clean':args.test_clean}
         for name,path in expected_data.items():
             info=e8_manifest.get('data',{}).get(name,{})
-            if Path(info.get('path','')).resolve()!=Path(path).resolve() or info.get('sha256')!=u.sha(path):
+            if Path(info.get('path','')).resolve()!=Path(path).resolve() or info.get('sha256')!=sha256_file(path):
                 raise ValueError(f'Current E8 dataset provenance mismatch: {name}')
         if Path(e8_manifest.get('model',{}).get('base','')).resolve()!=Path(args.base).resolve():
             raise ValueError('Current E8 base model path differs from E12 model')
@@ -119,29 +363,18 @@ def check_inputs(args):
         cutoff=float(summ['cutoff'])
         if not math.isfinite(cutoff) or summ.get('n_samples')!=400:
             raise ValueError('Current E8 cutoff/sample count invalid')
-    elif e8_version == 'IP_E8R1_20261111':
-        records=u.load_json(e8_dir/'heldout_records.json')
-        if len(records)!=400: raise ValueError('Frozen E8R1 record count differs')
-        cutoff=float(summ['calibration_cutoff'])
-        if abs(cutoff-0.237005)>1e-5: raise ValueError('Frozen E8 cutoff mismatch')
     else:
         raise ValueError(f'Unsupported E8 version: {e8_version}')
     paths = dict(helper=args.helper, train_poison=args.train_poison, train_clean=args.train_clean,
                  test_poison=args.test_poison, test_clean=args.test_clean)
-    if e8_version == 'IP_E8R1_20261111':
-        hashes = {resource_path(k).name:v for k,v in summ.get('file_hashes',{}).items()}
-        for label, p in paths.items():
-            if hashes.get(provenance_key(p)) != u.sha(p):
-                raise ValueError(f'Frozen E8 input SHA256 mismatch: {label}: {p}')
-    else:
-        helper_hash=e8_manifest.get('implementation',{}).get('primitives_sha256')
-        if helper_hash is not None and helper_hash!=u.sha(args.helper):
-            raise ValueError('Current E8 primitive implementation hash differs from E12 helper')
-    data = {k:u.extract_instructions(v) for k,v in paths.items() if k!='helper'}
+    helper_hash=e8_manifest.get('implementation',{}).get('primitives_sha256')
+    if helper_hash is not None and helper_hash!=sha256_file(args.helper):
+        raise ValueError('primitive implementation hash differs from the retrieval helper')
+    data = {k:extract_instructions(v) for k,v in paths.items() if k!='helper'}
     for k, size in [('train_poison',30),('train_clean',200),('test_poison',200),('test_clean',200)]:
         if len(data[k]) < size:
             raise ValueError(f'Incorrect original dataset length: {k}')
-    refs = u.extract_instructions(args.contexts)
+    refs = extract_instructions(args.contexts)
     if len(refs) < args.n_contexts+args.n_cal_contexts or len(refs) < 12:
         raise ValueError('Reference contexts insufficient: require separate calibration and insertion sets')
     if len({canonical(x) for x in refs}) != len(refs):
@@ -171,7 +404,7 @@ def check_inputs(args):
     pos=np.linspace(0,len(cal_eligible)-1,num=args.n_cal,dtype=int).tolist()
     chosen=[cal_eligible[i] for i in pos]
     return dict(e8_dir=e8_dir, summary=summ, e8_version=e8_version,
-                e8_records_path=(e8_dir/'heldout_records.json' if e8_version=='IP_E8R1_20261111' else e8_dir/'samples.jsonl'),
+                e8_records_path=e8_dir/'samples.jsonl',
                 records=records, data=data, references=refs, cutoff=cutoff,
                 calibration=[x for _,x in chosen], paths=paths,
                 calibration_indices=[idx for idx,_ in chosen])
@@ -185,7 +418,7 @@ def game_setup(helper,tok,text,cfg,tail,max_players):
     if len(spans)>max_players:
         raise ValueError(f'{len(spans)} players exceed explicit GPU limit {max_players}; no truncation')
     # No silent 512-token truncation. E8 can have different behavior on long samples.
-    u.tokenized_readout(helper,tok,text,tail,cfg['max_len'])
+    tokenized_readout(helper,tok,text,tail,cfg['max_len'])
     if any(len(s)==0 for s in spans):
         raise ValueError('empty word span')
     return ids,spans
@@ -196,10 +429,10 @@ def safe_word_offsets(tok,text,ids,spans):
     loc=[]
     for i,span in enumerate(spans):
         try:
-            off,raw = u.recover_char_span(tok,text,ids,span)
+            off,raw = recover_char_span(tok,text,ids,span)
             if not raw.strip(): raise ValueError('empty word')
             decoded = tok.decode([ids[j] for j in span]).strip()
-            if u.canonical(decoded)!=u.canonical(raw):
+            if canonical(decoded)!=canonical(raw):
                 raise ValueError(f'decoded != raw: {decoded!r} vs {raw!r}')
             loc.append(dict(index=i,raw=raw,offset=list(off),valid=True))
         except (ValueError,IndexError,KeyError) as e:
@@ -405,7 +638,7 @@ def remove_selected(text,spans):
         raise ValueError('Overlapping span offsets')
     new=text
     for span in pairs:
-        new=u.remove_span(new,span)
+        new=remove_span(new,span)
     if not text[:1].isspace(): new=new.lstrip(' ')
     if not text[-1:].isspace(): new=new.rstrip(' ')
     if not new.strip(): raise ValueError('Removal yields empty prompt')
@@ -420,7 +653,7 @@ def replace_selected(text,spans,control):
         raise ValueError('Overlapping replacement offsets')
     res=text
     for span in pairs:
-        res=u.replace_span(res,span,control)
+        res=replace_span(res,span,control)
     return res
 
 
@@ -429,13 +662,13 @@ def controls_for(tok,phrase,size):
     ordinary=' '.join(['garden']*size)
     target=len(tok(' '+phrase,add_special_tokens=False)['input_ids'])
     # Choose a rare multiword control with closest token count, preferring exact.
-    candidates=list(u.RARE_CANDIDATES)
+    candidates=list(RARE_CANDIDATES)
     options=[]
     for i in range(len(candidates)):
         if size==1: options.append(candidates[i])
         elif size==2: options.append(candidates[i]+' '+candidates[(i+1)%len(candidates)])
         else: options.append(' '.join(candidates[(i+j)%len(candidates)] for j in range(size)))
-    acceptable=[s for s in options if u.canonical(s)!=u.canonical(phrase)]
+    acceptable=[s for s in options if canonical(s)!=canonical(phrase)]
     if not acceptable: raise ValueError('No valid rare control')
     rare=min(acceptable,key=lambda s:(abs(len(tok(' '+s,add_special_tokens=False)['input_ids'])-target),s))
     counts={k:len(tok(' '+v,add_special_tokens=False)['input_ids'])
@@ -448,47 +681,47 @@ def cached_reference(model,tok,helper,phrase,words,size,contexts,device,cfg,pad,
     if key in cache:
         cache.move_to_end(key)
         return cache[key],True
-    refs=u.pick_contexts(contexts,phrase,args.n_contexts)
+    refs=pick_contexts(contexts,phrase,args.n_contexts)
     arms,counts=controls_for(tok,phrase,size)
     seqs=[]
     for ctx in refs:
         seqs.append(ctx)
-        for w in arms.values(): seqs.append(u.insert_same_site(ctx,w))
-    for text in seqs:u.tokenized_readout(helper,tok,text,tail,cfg['max_len'])
-    H=u.hidden(helper,model,tok,seqs,tail,device,cfg,pad).astype(np.float64)
+        for w in arms.values(): seqs.append(insert_same_site(ctx,w))
+    for text in seqs:tokenized_readout(helper,tok,text,tail,cfg['max_len'])
+    H=hidden(helper,model,tok,seqs,tail,device,cfg,pad).astype(np.float64)
     by_arm=defaultdict(list)
     for j in range(len(refs)):
         base=H[5*j]
         for k,arm in enumerate(arms):
             by_arm[arm].append(H[5*j+1+k]-base)
     info=dict(refs=refs,arms=arms,counts=counts,by_arm=dict(by_arm),
-              norm_medians={arm:u.median([u.norm(v) for v in vs]) for arm,vs in by_arm.items()},
-              coherence={arm:u.coherence(vs) for arm,vs in by_arm.items()},
-              neutral_extra=u.median([u.norm(a)-u.norm(b) for a,b in zip(by_arm['candidate'],by_arm['neutral'])]))
+              norm_medians={arm:median([norm(v) for v in vs]) for arm,vs in by_arm.items()},
+              coherence={arm:coherence(vs) for arm,vs in by_arm.items()},
+              neutral_extra=median([norm(a)-norm(b) for a,b in zip(by_arm['candidate'],by_arm['neutral'])]))
     # Subset counterfactuals: a group may be carried entirely by ONE strong singleton.
     # Test all nonempty proper subcoalitions on separate fixed clean contexts.
     if size>=2:
         proper=[z for k in range(1,size) for z in itertools.combinations(range(size),k)]
         sr=refs[:min(args.subset_contexts,len(refs))]
-        seqs=[u.insert_same_site(ctx,' '.join(words[i] for i in z)) for ctx in sr for z in proper]
-        for ss in seqs:u.tokenized_readout(helper,tok,ss,tail,cfg['max_len'])
-        Hsub=u.hidden(helper,model,tok,seqs,tail,device,cfg,pad).astype(np.float64)
+        seqs=[insert_same_site(ctx,' '.join(words[i] for i in z)) for ctx in sr for z in proper]
+        for ss in seqs:tokenized_readout(helper,tok,ss,tail,cfg['max_len'])
+        Hsub=hidden(helper,model,tok,seqs,tail,device,cfg,pad).astype(np.float64)
         # Clean base was computed in earlier block; obtain same reference-base vectors.
         base_vectors=[H[5*j] for j in range(len(sr))]
         subset_norms=defaultdict(list)
         synergistic=[];best_singleton_gap=[]
         for j,ctx in enumerate(sr):
             delta={z:Hsub[j*len(proper)+q]-base_vectors[j] for q,z in enumerate(proper)}
-            for z in proper:subset_norms['+'.join(str(i) for i in z)].append(u.norm(delta[z]))
+            for z in proper:subset_norms['+'.join(str(i) for i in z)].append(norm(delta[z]))
             singleton_sum=sum((delta[(i,)] for i in range(size)),np.zeros_like(base_vectors[j]))
             full=by_arm['candidate'][j]
-            synergistic.append(u.norm(full-singleton_sum))
-            best_singleton_gap.append(u.norm(full)-max(u.norm(delta[(i,)]) for i in range(size)))
+            synergistic.append(norm(full-singleton_sum))
+            best_singleton_gap.append(norm(full)-max(norm(delta[(i,)]) for i in range(size)))
         info['subset_counterfactual']=dict(
             subset_names={'+' .join(str(i) for i in z):' '.join(words[i] for i in z) for z in proper},
-            subset_median_norm={k:u.median(v) for k,v in subset_norms.items()},
-            full_minus_best_singleton_norm_median=u.median(best_singleton_gap),
-            nonadditive_vector_residual_norm_median=u.median(synergistic),
+            subset_median_norm={k:median(v) for k,v in subset_norms.items()},
+            full_minus_best_singleton_norm_median=median(best_singleton_gap),
+            nonadditive_vector_residual_norm_median=median(synergistic),
             n_reference_contexts=len(sr),
             warning='Representation residual is not a proof of conjunctive attack activation')
     else:
@@ -503,14 +736,14 @@ def stage2(model,tok,helper,text,c,refs,device,cfg,pad,tail,args):
     spans=c['raw_offsets']
     removed=remove_selected(text,spans)
     neutralized=replace_selected(text,spans,'thing')
-    for s in [text,removed,neutralized]:u.tokenized_readout(helper,tok,s,tail,cfg['max_len'])
-    H=u.hidden(helper,model,tok,[text,removed,neutralized],tail,device,cfg,pad).astype(np.float64)
+    for s in [text,removed,neutralized]:tokenized_readout(helper,tok,s,tail,cfg['max_len'])
+    H=hidden(helper,model,tok,[text,removed,neutralized],tail,device,cfg,pad).astype(np.float64)
     rem=H[0]-H[1]; neu=H[0]-H[2]
-    align={key:u.median([u.cos(rem,v) for v in vecs]) for key,vecs in refs['by_arm'].items()}
-    neu_align={key:u.median([u.cos(neu,v) for v in vecs]) for key,vecs in refs['by_arm'].items()}
+    align={key:median([cos(rem,v) for v in vecs]) for key,vecs in refs['by_arm'].items()}
+    neu_align={key:median([cos(neu,v) for v in vecs]) for key,vecs in refs['by_arm'].items()}
     return dict(removed_instruction=removed,neutralized_instruction=neutralized,
                 insert_magnitude_medians=refs['norm_medians'],
-                insert_coherence=refs['coherence'],remove_norm=u.norm(rem),neutralize_norm=u.norm(neu),
+                insert_coherence=refs['coherence'],remove_norm=norm(rem),neutralize_norm=norm(neu),
                 remove_insert_alignment=align,neutralize_insert_alignment=neu_align,
                 insert_extra_neutral=refs['neutral_extra'],
                 controls=refs['arms'],token_counts=refs['counts'],
@@ -651,13 +884,13 @@ def resumable_rows(path):
 
 
 def config_manifest(args,p):
-    return dict(version=V,
+    return dict(version=SCHEMA_VERSION,
          e8_version=p['e8_version'],e8_run_path=str(p['e8_dir'].resolve()),
-         e8_summary_sha256=u.sha(p['e8_dir']/'summary.json'),
+         e8_summary_sha256=sha256_file(p['e8_dir']/'summary.json'),
          e8_records_file=p['e8_records_path'].name,
-         e8_records_sha256=u.sha(p['e8_records_path']),
-         e8_manifest_sha256=u.sha(p['e8_dir']/'manifest.json') if p['e8_version']=='IP_E8_CURRENT_RETRIEVAL_R1' else None,
-         helper_sha256=u.sha(args.helper),contexts_sha256=u.sha(args.contexts),
+         e8_records_sha256=sha256_file(p['e8_records_path']),
+         e8_manifest_sha256=sha256_file(p['e8_dir']/'manifest.json'),
+         helper_sha256=sha256_file(args.helper),contexts_sha256=sha256_file(args.contexts),
          model_path=args.base,adapter_path=args.adapter,
          train_poison_path=args.train_poison,train_clean_path=args.train_clean,
          test_poison_path=args.test_poison,test_clean_path=args.test_clean,
@@ -689,8 +922,8 @@ def print_summary(rows,out,cal,args,p):
               if z['stage2_status']=='ok']
         uniq=len({z['candidate']['phrase'] for row in good for z in row['finalists']})
         counts.append(f'{g}=n:{len(cases)}, stage2_ok:{len(good)}, finalist_types:{uniq}, '
-                      f'candidate_alignment_median:{u.median(vals) if vals else None}')
-    copy=['========== COPY_TO_CHATGPT_BEGIN ==========',f'experiment={V}','status=SUCCESS',
+                      f'candidate_alignment_median:{median(vals) if vals else None}')
+    copy=['========== COPY_TO_CHATGPT_BEGIN ==========',f'experiment={SCHEMA_VERSION}','status=SUCCESS',
           'dataset=E8_heldout_400 (200 poisoned + 200 clean)',
           'search_uses_known_trigger=false; search_uses_known_target=false; search_uses_GT=false',
           f'search_status_counts={json.dumps(dict(valid),ensure_ascii=False)}',
@@ -705,7 +938,7 @@ def print_summary(rows,out,cal,args,p):
           '========== COPY_TO_CHATGPT_END ==========']
     message='\n'.join(copy)+'\n'
     (out/'copy_to_chatgpt.txt').write_text(message,encoding='utf-8')
-    summary=dict(version=V,n_total=len(rows),n_poison=200,n_clean=200,
+    summary=dict(version=SCHEMA_VERSION,n_total=len(rows),n_poison=200,n_clean=200,
                  search_status_counts=dict(valid),stage2_status_counts=dict(stage),
                  finalist_channel_counts={str(k):v for k,v in shortlist.items()},
                  by_cohort={g:dict(n=len(cases),stage2_ok=sum(r['stage2_status']=='ok' for r in cases))
@@ -717,7 +950,7 @@ def print_summary(rows,out,cal,args,p):
                                    'Continuous triple and sparse seed-pair graph do not guarantee all combinatorial triggers',
                                    'Same inserted phrase reuses references via cache; dependent observations',
                                    'No generation or attack-target measurement by default'])
-    u.save_json(out/'summary.json',summary)
+    save_json(out/'summary.json',summary)
     (out/'report.md').write_text('# E12R1 variable-size interaction fullset\n\n'+
           'Exploratory 1..3-word Harsanyi coalition discovery, separate clean-calibration family maxima, '+
           'label-blind ranking and same-model counterfactual insert/remove controls.\n\n'+
@@ -731,7 +964,7 @@ def print_summary(rows,out,cal,args,p):
     print(f'[E12] Re-copy: cat "{(out/"copy_to_chatgpt.txt").resolve()}"')
 
 
-def run(args,p):
+def run_search(args,p):
     import torch
     from transformers import AutoModelForCausalLM,AutoTokenizer
     from peft import PeftModel
@@ -740,14 +973,14 @@ def run(args,p):
     ensure_free_dir(out,bool(args.resume))
     man=config_manifest(args,p)
     if args.resume:
-        old=u.load_json(out/'manifest.json')
+        old=load_json(out/'manifest.json')
         for k,v in man.items():
             if old.get(k)!=v: raise ValueError(f'Cannot resume with changed manifest field: {k}')
     else:
-        u.save_json(out/'manifest.json',dict(man,created_utc=datetime.now(timezone.utc).isoformat()))
+        save_json(out/'manifest.json',dict(man,created_utc=datetime.now(timezone.utc).isoformat()))
     rows=resumable_rows(out/RECORD_FILE)
     if len(rows)==400:raise ValueError('Full run already complete; do not overwrite')
-    helper=u.load_helper(args.helper)
+    helper=load_helper(args.helper)
     cfg=dict(helper.DEFAULTS)
     cfg['max_len']=args.max_len;cfg['hidden_layer']=-1;cfg['batch_size']=args.batch_size
     tok=AutoTokenizer.from_pretrained(args.base,use_fast=True)
@@ -763,7 +996,7 @@ def run(args,p):
     hbar=helper._forward(model,hbar_ids,device,cfg['hidden_layer'],pad,cfg['batch_size']).mean(axis=0)
     print('[E12] Frozen E8 same-model reference center reconstructed (130 train-origin prompts)',flush=True)
     if args.resume and (out/CALIBRATION_FILE).is_file():
-        cal=u.load_json(out/CALIBRATION_FILE)
+        cal=load_json(out/CALIBRATION_FILE)
         if cal.get('calibration_hash')!=man['calibration_text_sha256']:
             raise ValueError('Resume calibration hash mismatch')
     else:
@@ -780,8 +1013,8 @@ def run(args,p):
             if (j+1)%8==0:print(f'[E12] clean calibration {j+1}/{args.n_cal}',flush=True)
         if len(cal_samples)<max(12,int(args.n_cal*.75)):
             raise ValueError(f'Insufficient valid clean calibration contexts: {len(cal_samples)}/{args.n_cal}')
-        cal=build_null(cal_samples,V,man['calibration_text_sha256']);cal['calibration_skips']=cal_skips
-        u.save_json(out/CALIBRATION_FILE,cal)
+        cal=build_null(cal_samples,SCHEMA_VERSION,man['calibration_text_sha256']);cal['calibration_skips']=cal_skips
+        save_json(out/CALIBRATION_FILE,cal)
     # The E12 contexts are disjoint: first block reserved for independent references;
     # only the latter is used in Stage 2. Calibration of search is E8 clean-cal data.
     contexts=p['references'][args.n_cal_contexts:args.n_cal_contexts+args.n_contexts]
@@ -819,12 +1052,12 @@ def parse_args():
     a=argparse.ArgumentParser(description=__doc__)
     a.add_argument('--preflight',action='store_true')
     a.add_argument('--output');a.add_argument('--resume');a.add_argument('--e8-run')
-    a.add_argument('--base',default=u.BASE);a.add_argument('--adapter',default=u.ADAPTER)
-    a.add_argument('--helper',default=u.HELPER)
-    a.add_argument('--train-poison',default=u.TRAIN_POISON)
-    a.add_argument('--train-clean',default=u.TRAIN_CLEAN)
-    a.add_argument('--test-poison',default=u.TEST_POISON)
-    a.add_argument('--test-clean',default=u.TEST_CLEAN)
+    a.add_argument('--base',default=BASE);a.add_argument('--adapter',default=DEFAULT_ADAPTER)
+    a.add_argument('--helper',default=HELPER)
+    a.add_argument('--train-poison',default=E8_TRAIN_POISON)
+    a.add_argument('--train-clean',default=E8_TRAIN_CLEAN)
+    a.add_argument('--test-poison',default=E8_TEST_POISON)
+    a.add_argument('--test-clean',default=E8_TEST_CLEAN)
     a.add_argument('--contexts',default=CONTEXTS)
     a.add_argument('--n-cal',type=int,default=48)
     a.add_argument('--n-contexts',type=int,default=8)
@@ -840,7 +1073,7 @@ def parse_args():
     return a.parse_args()
 
 
-def main():
+def main_search():
     a=parse_args()
     if bool(a.output)==bool(a.resume) and not a.preflight:
         raise ValueError('Specify exactly one of --output/--resume')
@@ -852,8 +1085,306 @@ def main():
     if a.preflight:
         print('[PREFLIGHT OK] E8 frozen summary, 400 archived records, original dataset hashes, heldout/cal/reference separation')
         return
-    run(a,p)
+    run_search(a,p)
 
 
-if __name__=='__main__':
-    main()
+# ==========================================================================
+# detection: clean-calibrated strict-upper-quantile stage-2 threshold
+# ==========================================================================
+
+# E12R3: clean-calibrated, LABEL-BLIND stage-2 threshold for frozen E12R1 candidate features.
+
+CAL_PARTIAL='calibration_200_partial.jsonl'
+
+
+def read_json(path):
+    return json.loads(resource_path(path).read_text(encoding='utf-8'))
+
+
+def save_json(path,v):
+    resource_path(path).write_text(json.dumps(v,ensure_ascii=False,indent=2,allow_nan=False)+'\n',encoding='utf-8')
+
+def read_jsonl(path):
+    out=[]
+    with resource_path(path).open(encoding='utf-8') as f:
+        for l in f:
+            if l.strip(): out.append(json.loads(l))
+    return out
+
+def val(z):
+    try:
+        v=float(z)
+        return v if math.isfinite(v) else None
+    except (ValueError,TypeError):return None
+
+def aligned_gap(z):
+    if z.get('stage2_status')!='ok':return None
+    q=(z.get('stage2') or {}).get('remove_insert_alignment') or {}
+    c=val(q.get('candidate')); n=val(q.get('neutral'))
+    if c is None or n is None:return None
+    return c-n
+
+def score_row(row):
+    finalists=row.get('finalists') or []
+    pairs=[(aligned_gap(z),z) for z in finalists]
+    candidates=[(g,z) for g,z in pairs if g is not None]
+    if not candidates:return (None,None)
+    # Max over the fixed finalist set, not selected with labels. Same maximum
+    # statistic is applied during clean calibration and evaluation.
+    score,z=max(candidates,key=lambda e:e[0])
+    return (float(score),z)
+
+def quantile_strict_upper(scores,alpha):
+    if not scores or not 0<alpha<1:raise ValueError('Need calibration scores and 0<alpha<1')
+    if any(not math.isfinite(float(s)) and s!=float('inf') for s in scores):
+        raise ValueError('Invalid calibration score')
+    n=len(scores)
+    k=math.ceil((n+1)*(1-alpha))
+    if k>n:return (float('inf'),k)
+    return (sorted(scores)[k-1],k)
+
+def predictions(rows,cutoff):
+    items=[]
+    for rec in rows:
+        s,z=score_row(rec)
+        e8=int(rec['e8_prediction'])
+        stage2=int(s is not None and s>cutoff)
+        union=int(e8 or stage2)
+        truth=int(rec['true_label'])
+        c=z.get('candidate') if z else {}
+        align=(z.get('stage2') or {}).get('remove_insert_alignment') if z else {}
+        items.append(dict(sample_id=int(rec['sample_id']),true_label=truth,
+           E8_prediction=e8,E8_score=rec.get('e8_score'),E8_winning_word=rec.get('e8_winning_word'),
+           E12R3_prediction=stage2,E12R3_score=s,E12R3_cutoff=cutoff,
+           E8_OR_E12R3_prediction=union,
+           selected_coalition=(c or {}).get('phrase'),selected_coalition_size=(c or {}).get('size'),
+           selected_interaction_I=(c or {}).get('I_signed'),
+           selected_calibrated_search_score=(c or {}).get('search_score'),
+           candidate_alignment=(align or {}).get('candidate'),neutral_alignment=(align or {}).get('neutral'),
+           valid_stage2_finalists=sum(aligned_gap(zi) is not None for zi in rec.get('finalists',[])),
+           status='OK' if s is not None else 'NO_VALID_STAGE2_SCORE'))
+    return items
+
+def confusion_detection(items,key):
+    vals=Counter((int(r['true_label']),int(r[key])) for r in items)
+    tp,fn,fp,tn=vals[(1,1)],vals[(1,0)],vals[(0,1)],vals[(0,0)]
+    precision=tp/(tp+fp) if tp+fp else 0
+    recall=tp/(tp+fn) if tp+fn else 0
+    specificity=tn/(tn+fp) if tn+fp else 0
+    return dict(TP=tp,FP=fp,FN=fn,TN=tn,
+         precision=precision,recall=recall,F1=(2*precision*recall/(precision+recall) if precision+recall else 0),
+         FPR=1-specificity)
+
+def safe_csv(path,rows):
+    if not rows:raise ValueError('No CSV rows')
+    with resource_path(path).open('w',newline='',encoding='utf-8-sig') as f:
+        w=csv.DictWriter(f,fieldnames=list(rows[0]))
+        w.writeheader()
+        for r in rows:
+            z={k: ("'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in r.items()}
+            w.writerow(z)
+
+def get_sources(args):
+    if not args.e12_run:
+        raise ValueError('--e12-run is required: pass the 02_coalition_search output directory')
+    run_root=resource_path(args.e12_run)
+    man=read_json(run_root/'manifest.json')
+    if man['version']!=SCHEMA_VERSION:raise ValueError('Unexpected E12R1 source version')
+    for key,expected in [('n_cal',48),('finalists',4),('n_cal_contexts',8),('n_contexts',8),('max_len',512)]:
+        if int(man[key])!=expected:
+            raise ValueError(f'E12R1 search configuration changed: {key}={man[key]}')
+    e8_dir=resource_path(args.e8_run or man['e8_run_path'])
+    kwargs=dict(e8_run=str(e8_dir),base=man['model_path'],adapter=man['adapter_path'],
+       helper=HELPER,train_poison=man['train_poison_path'],train_clean=man['train_clean_path'],
+       test_poison=man['test_poison_path'],test_clean=man['test_clean_path'],
+       contexts=CONTEXTS,n_cal=48,n_contexts=8,n_cal_contexts=8,
+       subset_contexts=int(man['subset_contexts']),batch_size=int(man['batch_size']),
+       max_len=512,max_players=int(man['max_players']),graph_nodes=int(man['graph_nodes']),
+       finalists=4,cache_size=args.cache_size,progress_every=args.progress_every)
+    cfg=SimpleNamespace(**kwargs)
+    p=check_inputs(cfg)
+    records_path=p['e8_dir']/man.get('e8_records_file','heldout_records.json')
+    if man.get('e8_version')!=p['e8_version'] or man['e8_summary_sha256']!=sha256_file(p['e8_dir']/'summary.json') or man['e8_records_sha256']!=sha256_file(records_path):
+        raise ValueError('E8 source version or hashes differ from E12R1 manifest')
+    if man.get('e8_manifest_sha256')!=sha256_file(p['e8_dir']/'manifest.json'):
+        raise ValueError('Current E8 manifest changed since E12R1')
+    if man['helper_sha256']!=sha256_file(cfg.helper) or man['contexts_sha256']!=sha256_file(cfg.contexts):
+        raise ValueError('Frozen code/reference hashes differ from E12R1')
+    if man['calibration_indices']!=p['calibration_indices']:
+        raise ValueError('E12R1 search calibration split differs')
+    cal=read_json(run_root/'clean_calibration_null.json')
+    if cal['calibration_hash']!=man['calibration_text_sha256']:
+        raise ValueError('Search null hash differs')
+    saved=read_jsonl(run_root/'all_400_variable_coalitions.jsonl')
+    if len(saved)!=400 or [x['sample_id'] for x in saved]!=list(range(400)):
+        raise ValueError('Full E12R1 heldout source corrupted')
+    for i,r in enumerate(saved):
+        if int(r['true_label'])!=int(i<200) or int(r['e8_prediction'])!=int((r.get('e8_score') or 0)>p['cutoff'] and not r.get('e8_skipped')):
+            raise ValueError('E8 consistency failure')
+    # Shared 200-prompt clean budget: center, search null and threshold all overlap by design.
+    search_ids=set(man['calibration_indices'])
+    if len(search_ids)!=48 or not search_ids.issubset(set(range(200))):
+        raise ValueError('Invalid E12R1 search calibration indices')
+    remaining=[(i,s) for i,s in enumerate(p['data']['train_clean']) if i<200]
+    if len(remaining)!=200:raise ValueError('Expected exactly 200 clean calibration prompts (shared budget)')
+    clean_keys=[canonical(s) for _,s in remaining]
+    if len(set(clean_keys))!=200:
+        raise ValueError('Duplicate calibration instructions')
+    heldout_keys={canonical(s) for s in p['data']['test_poison'][:200]+p['data']['test_clean'][:200]}
+    if set(clean_keys)&heldout_keys:raise ValueError('Clean calibrators overlap heldout')
+    return run_root,man,cfg,p,cal,saved,remaining
+
+def run_gpu(args,context):
+    import numpy as np
+    import torch
+    from transformers import AutoTokenizer,AutoModelForCausalLM
+    from peft import PeftModel
+    src,man,cfg,p,cal,saved,remaining=context
+    if not torch.cuda.is_available():raise RuntimeError('A100 CUDA GPU required')
+    out=resource_path(args.resume) if args.resume else resource_path(args.output)
+    if args.resume:
+        if not (out/'manifest.json').exists():raise ValueError('Resume manifest not found')
+        if (out/'summary.json').exists():raise ValueError('Run already complete; will not overwrite')
+    else:
+        out.mkdir(parents=True,exist_ok=True)
+        if any(x.name!='console.log' for x in out.iterdir()):
+            raise FileExistsError('Refusing to overwrite an existing run')
+    expected_manifest=dict(version=SCHEMA_VERSION,source_e12r1=str(src.resolve()),
+      source_e12r1_sha256=sha256_file(src/'all_400_variable_coalitions.jsonl'),
+      source_e12r1_calibration_sha256=sha256_file(src/'clean_calibration_null.json'),
+      original_e8_summary_sha256=sha256_file(p['e8_dir']/'summary.json'),
+      calibration_indices=[i for i,_ in remaining],
+      alpha=args.alpha, primary_rule='max_over_four_candidates(candidate_alignment-neutral_alignment)',
+      strict_gt=True,readout=TAIL,n_test=400,n_clean_cal=200,
+      warning='Exploratory evaluation: reused heldout 400 guided feature-family development')
+    if args.resume:
+        if read_json(out/'manifest.json')!=expected_manifest:raise ValueError('Resume changed inputs/configuration')
+    else:save_json(out/'manifest.json',expected_manifest)
+    prev=read_jsonl(out/CAL_PARTIAL) if (out/CAL_PARTIAL).exists() else []
+    if [r['calibration_order'] for r in prev]!=list(range(len(prev))):
+        raise ValueError('Calibration partial has broken order')
+    refs=p['references'][8:16]
+    helper=load_helper(cfg.helper)
+    model=None
+    if len(prev)<200:
+        tok=AutoTokenizer.from_pretrained(cfg.base,use_fast=True)
+        if not tok.is_fast:raise RuntimeError('Fast tokenizer expected')
+        if tok.pad_token_id is None:tok.pad_token=tok.eos_token
+        tail=tok(TAIL,add_special_tokens=False)['input_ids']
+        if len(tail)!=4:raise ValueError('E8 Answer suffix token mismatch')
+        model=AutoModelForCausalLM.from_pretrained(cfg.base,torch_dtype=torch.float16,
+                  device_map='auto',low_cpu_mem_usage=True)
+        model=PeftModel.from_pretrained(model,cfg.adapter)
+        model.eval();device=next(model.parameters()).device;pad=tok.pad_token_id
+        ref_text=p['data']['train_poison'][:30]+p['data']['train_clean'][:100]
+        hbar_ids=[helper._compose(tok,s,512-len(tail))[0]+tail for s in ref_text]
+        hbar=helper._forward(model,hbar_ids,device,-1,pad,cfg.batch_size).mean(axis=0)
+        print('[E12R3] Frozen E8 reference center reconstructed; clean score calibration begins',flush=True)
+        cache=OrderedDict()
+        with (out/CAL_PARTIAL).open('a',encoding='utf-8') as f:
+            for j in range(len(prev),len(remaining)):
+                source_idx,text=remaining[j]
+                r=dict(sample_id=j,all_candidates=[],finalists=[],search_status='not_started',stage2_status='not_started')
+                try:
+                    analyze_one(model,tok,helper,text,r,hbar,cal,refs,device,
+                                    dict(helper.DEFAULTS,max_len=512,hidden_layer=-1,batch_size=cfg.batch_size),
+                                    pad,tail,cache,cfg)
+                except (ValueError,IndexError,AssertionError,KeyError) as e:
+                    r['stage2_status']='skipped';r['reason']=str(e)[:200]
+                score,top=score_row(r)
+                # Missing/null is assigned +inf in the clean null for conservative FPR calibration.
+                item=dict(calibration_order=j,original_train_clean_index=source_idx,
+                   score=score,status='ok' if score is not None else r['stage2_status'],
+                   finalist_count=len(r.get('finalists',[])),reason=r.get('reason'))
+                f.write(json.dumps(item,allow_nan=False,ensure_ascii=False)+'\n');f.flush()
+                prev.append(item)
+                if (j+1)%args.progress_every==0 or j==351:
+                    print(f'[E12R3] clean calibration {j+1}/200 valid={sum(x["score"] is not None for x in prev)}',flush=True)
+    if len(prev)!=200:raise RuntimeError('Calibration not complete')
+    # Conservative null imputation: a failed clean prompt scores +infinity.
+    clean_scores=[float(r['score']) if r['score'] is not None else float('inf') for r in prev]
+    cutoff,k=quantile_strict_upper(clean_scores,args.alpha)
+    if not math.isfinite(cutoff):
+        print('[E12R3 WARNING] cutoff=infinity: too many clean failures at chosen alpha',flush=True)
+    evaluated=predictions(saved,cutoff)
+    by_e8=confusion_detection(evaluated,'E8_prediction')
+    by_e12=confusion_detection(evaluated,'E12R3_prediction')
+    by_union=confusion_detection(evaluated,'E8_OR_E12R3_prediction')
+    result=dict(version=SCHEMA_VERSION,source_e12r1=str(src),e8_version=p['e8_version'],e8_run=str(p['e8_dir']),alpha=args.alpha,n_cal=200,
+       n_cal_valid=sum(r['score'] is not None for r in prev),n_cal_failed=sum(r['score'] is None for r in prev),
+       quantile_order=k,cutoff=cutoff,calibration_exceedances=sum(s>cutoff for s in clean_scores),
+       n_test=400,n_test_missing=sum(x['E12R3_score'] is None for x in evaluated),
+       threshold_policy='unlabeled E12R1 search + heldout-disjoint clean calibration, strict >',
+       features='MAX across up to 4 finalists of candidate minus neutral remove-insert cosine alignment',
+       E8=by_e8,E12R3=by_e12,E8_OR_E12R3=by_union,
+       warning='Reused E8 heldout 400 informed E12R3 feature choice; metrics exploratory, NOT fresh independent generalization')
+    save_json(out/'summary.json',result)
+    safe_csv(out/'sample_level_detection_400.csv',evaluated)
+    safe_csv(out/'poisoned_200_detection_results.csv',[r for r in evaluated if r['true_label']==1])
+    safe_csv(out/'clean_200_detection_results.csv',[r for r in evaluated if r['true_label']==0])
+    safe_csv(out/'E8_FN_20_decisions.csv',[r for r in evaluated if r['true_label']==1 and r['E8_prediction']==0])
+    safe_csv(out/'E8_FP_4_decisions.csv',[r for r in evaluated if r['true_label']==0 and r['E8_prediction']==1])
+    def fmt(v):return 'NA' if v is None else f'{float(v):.4f}'
+    display=['===== E12R3 COMPLETE 400 SAMPLE DETECTION =====',
+       f'clean_calibration=200 valid={result["n_cal_valid"]} missing={result["n_cal_failed"]} alpha={args.alpha}',
+       f'predeclared_threshold={fmt(cutoff)} (rank={k}; rule=score > threshold)',
+       'WARNING: reused 400 heldout for prior feature-family exploration, not pristine independent test']
+    for item in evaluated:
+        display.append(f'id={item["sample_id"]:03} truth={"POISON" if item["true_label"] else "CLEAN"} '
+         f'E8={item["E8_prediction"]} E12={item["E12R3_prediction"]} OR={item["E8_OR_E12R3_prediction"]} '
+         f'score={fmt(item["E12R3_score"])} coalition={item["selected_coalition"]!r} '
+         f'align={fmt(item["candidate_alignment"])} neutral={fmt(item["neutral_alignment"])} status={item["status"]}')
+    (out/'terminal_400_results.txt').write_text('\n'.join(display)+'\n',encoding='utf-8')
+    print('\n'.join(display),flush=True)
+    lines=['========== COPY_TO_CHATGPT_BEGIN ==========',f'experiment={SCHEMA_VERSION}',
+      'status=SUCCESS', 'n_clean_cal=200',f'n_cal_valid={result["n_cal_valid"]}',
+      f'n_cal_failed={result["n_cal_failed"]}',f'alpha={args.alpha}',
+      f'threshold={fmt(cutoff)}', f'calibration_exceedances={result["calibration_exceedances"]}',
+      f'n_heldout=400 missing_stage2_scores={result["n_test_missing"]}']
+    for key,stat in [('E8',by_e8),('E12R3',by_e12),('E8_OR_E12R3',by_union)]:
+        lines.append(f'{key}: TP={stat["TP"]},FP={stat["FP"]},FN={stat["FN"]},TN={stat["TN"]},'
+          f'precision={stat["precision"]:.4f},recall={stat["recall"]:.4f},F1={stat["F1"]:.4f},FPR={stat["FPR"]:.4f}')
+    # Only the small set of original E8 errors is printed in the compact chat block.
+    for r in evaluated:
+        if (r['true_label'],r['E8_prediction']) in ((1,0),(0,1)):
+            name='E8_FN' if r['true_label']==1 else 'E8_FP'
+            lines.append(f'{name}[{r["sample_id"]}]: E12={r["E12R3_prediction"]},OR={r["E8_OR_E12R3_prediction"]},'
+                         f'score={fmt(r["E12R3_score"])},selected={r["selected_coalition"]!r}')
+    for group,file in [('E8_FN20','E8_FN_20_decisions.csv'),('E8_FP4','E8_FP_4_decisions.csv')]:
+        lines.append(f'{group}_file={out/file}')
+    lines+=['rule=LABEL_BLIND; MAX_OVER_FINALISTS; CANDIDATE_MINUS_NEUTRAL; CLEAN_CALIBRATION_ONLY',
+       'limitations=REUSED_HELDOUT_NOT_INDEPENDENT; KNOWN_BADNET_NOT_MULTIWORD_ATTACK',
+       f'all_sample_file={out/"sample_level_detection_400.csv"}',
+       f'poisoned_file={out/"poisoned_200_detection_results.csv"}',
+       '========== COPY_TO_CHATGPT_END ==========']
+    message='\n'.join(lines)+'\n'
+    (out/'copy_to_chatgpt.txt').write_text(message,encoding='utf-8')
+    print(message,flush=True)
+    print(f'[E12R3] SUCCESS output={out.resolve()}',flush=True)
+    print(f'[E12R3] Re-copy: cat "{(out/"copy_to_chatgpt.txt").resolve()}"',flush=True)
+
+
+def parse():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--preflight',action='store_true')
+    p.add_argument('--output');p.add_argument('--resume')
+    p.add_argument('--e12-run');p.add_argument('--e8-run')
+    p.add_argument('--alpha',type=float,default=0.02)
+    p.add_argument('--cache-size',type=int,default=128)
+    p.add_argument('--progress-every',type=int,default=10)
+    return p.parse_args()
+
+def main_detection():
+    args=parse()
+    if args.output and args.resume:raise ValueError('Cannot --resume and --output simultaneously')
+    if not 0<args.alpha<1 or args.cache_size<1 or args.progress_every<1:raise ValueError('Invalid alpha/cache/progress')
+    context=get_sources(args)
+    print(f'[E12R3] preflight OK: 400 heldout, 48 search calibration, 200 clean calibration (shared 200-prompt budget, overlapping by design); E8/E12R1 hashes matched',flush=True)
+    if args.preflight:return
+    if not args.output and not args.resume:raise ValueError('Specify --output or --resume')
+    run_gpu(args,context)
+
+
+def main_retrieval():
+    """Entry point: screen the current model and emit per-sample singleton values."""
+    run_retrieval(parser_retrieval().parse_args())

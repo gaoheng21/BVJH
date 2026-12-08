@@ -18,15 +18,15 @@ for reporting only). E12R3 remains the formal detector; the stream decision is
 'cache-hit OR detection-positive' = quarantine (risk-averse, review-only cost).
 """
 from __future__ import annotations
-from interactionprism.common.paths import resource_path, provenance_key
+from interactionprism.common import resource_path, provenance_key
 import argparse, hashlib, importlib, json, pathlib, re, sys, time
 from collections import OrderedDict
 
 VERSION = 'IP_E19P1_20261116'
 REPO = resource_path()
 HERE = resource_path(__file__).resolve().parents[1]
-from interactionprism.core import verification as P1  # GenCache, ARMS, load_modules, read/write
-from interactionprism.core import position_verification as P2  # policies, relative offset
+from interactionprism import verification as P1  # GenCache, ARMS, load_modules, read/write
+from interactionprism import verification as P2  # insertion policies, relative offset
 from interactionprism.research import signature_sweep as P3  # canon, minimize
 
 DEFAULT_BASE = '/home/gh/Llama-2-7b-chat-hf'
@@ -94,7 +94,7 @@ def winner_of(record):
 
 
 def run_attack(attack, args):
-    from interactionprism.core import coalition_search as base
+    from interactionprism import candidates as base
     u = base.u
     ex13, c13 = P1.load_modules()
     cutoff = official_cutoff(attack)

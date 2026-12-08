@@ -5,14 +5,14 @@ For each attack model, same 40 clean-base instructions as the position probes,
 measure Δ for the FROZEN ordinary control word 'garden' (frozen_utils control)
 at prefix and mid positions, armA protocol. Rows tagged ctl[group]:i.
 """
-from interactionprism.common.paths import resource_path, provenance_key
+from interactionprism.common import resource_path, provenance_key
 import json
 import sys
 from pathlib import Path
 
 
 REPO = resource_path()
-from interactionprism.core import structural as SV
+from interactionprism import common as SV
 
 CONTROL = 'garden'  # frozen_utils 'ordinary' control word
 OUT = resource_path('outputs/interactionprism/e21_structural')

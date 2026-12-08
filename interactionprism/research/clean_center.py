@@ -15,7 +15,7 @@ of the re-measured clean cal) + V1/V2/V3 sensitivity, finalist trigger-marker co
 original run. EXPLORATORY: reused heldout; labels reporting-only.
 """
 from __future__ import annotations
-from interactionprism.common.paths import resource_path, provenance_key
+from interactionprism.common import resource_path, provenance_key
 import argparse, hashlib, importlib, json, pathlib, sys, time
 from collections import OrderedDict
 
@@ -53,7 +53,7 @@ def marker_in(phrase, markers):
 
 
 def load_lib():
-    from interactionprism.core import coalition_search as base
+    from interactionprism import candidates as base
     return base, base.u
 
 

@@ -1,6 +1,6 @@
 import unittest
 
-from interactionprism.stages.stage05_evidence_manifest import (
+from interactionprism.verification import (
     contiguous_windows,
     ranked_window_proposals,
     target_subsets,
@@ -50,14 +50,14 @@ class TargetSubsetTests(unittest.TestCase):
         targets, evidence = probe_subsets(["A", "B"], ["generic", "question"], generate)
         self.assertEqual(targets, [[1], [0, 1]])
         self.assertEqual(evidence[0]["trigger_hits"], 0)
-        from interactionprism.training import harsanyi_loss as H
+        from interactionprism import common as H
         H.validate_subset_behavior(dict(targets=targets, subset_evidence=evidence), targets)
         evidence[0]["trigger_hits"] = 1
         with self.assertRaisesRegex(ValueError, "metrics"):
             H.validate_subset_behavior(dict(targets=targets, subset_evidence=evidence), targets)
 
     def test_paired_gain_survives_equal_or_more_losses(self):
-        from interactionprism.training import harsanyi_loss as H
+        from interactionprism import common as H
         for pool in (["positive", "loss1"], ["positive", "loss1", "loss2"]):
             with self.subTest(pool=pool):
                 targets, evidence = probe_subsets(["A"], pool,
@@ -106,8 +106,8 @@ class TargetSubsetTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         import torch
-        from interactionprism.stages import stage05_evidence_manifest as M
-        from interactionprism.training import harsanyi_loss as H
+        from interactionprism import verification as M
+        from interactionprism import common as H
         class Tokenizer:
             pad_token_id = 0
             eos_token_id = 0
@@ -133,7 +133,7 @@ class TargetSubsetTests(unittest.TestCase):
             (detector / "poisoned_200_candidate_interactions.csv").write_text("finalist_rank,phrase\n1,A\n1,A B\n")
             clean = root / "clean.json"
             clean.write_text(json.dumps([dict(instruction="center"), dict(instruction=clean_text)]))
-            argv = ["stage05", "--attack", "toy", "--adapter", "unused", "--e12r1-dir", str(detector),
+            argv = ["stage05", "--attack", "toy", "--adapter", "unused", "--search-dir", str(detector),
                     "--train-clean", str(clean), "--out-dir", str(root / "out"), "--shared-gpu",
                     "--center-n", "1", "--pairs", "1"]
             if components:
@@ -143,16 +143,16 @@ class TargetSubsetTests(unittest.TestCase):
             # Exercise the actual driver and manifest writer; replace only model I/O.
             with patch.dict(sys.modules, {"transformers": transformers, "peft": peft}), \
                  patch.object(sys, "argv", argv), \
-                 patch.object(H, "model_identity", return_value={}), \
-                 patch.object(H, "compute_center", return_value=(torch.zeros(2), {})), \
-                 patch.object(H, "prepare_game", side_effect=game), \
-                 patch.object(H, "forward_hidden", side_effect=lambda model, seq, *args: torch.ones(len(seq), 2)), \
+                 patch.object(M, "model_identity", return_value={}), \
+                 patch.object(M, "compute_center", return_value=(torch.zeros(2), {})), \
+                 patch.object(M, "prepare_game", side_effect=game), \
+                 patch.object(M, "forward_hidden", side_effect=lambda model, seq, *args: torch.ones(len(seq), 2)), \
                  patch.object(M, "probe_subsets", wraps=probe_subsets) as probe, \
-                 patch.object(M.C, "asr_prompt_ids", return_value=[1]), \
+                 patch.object(M, "asr_prompt_ids", return_value=[1]), \
                  patch.object(torch, "tensor", side_effect=AssertionError("unexpected CUDA generation")):
                 # Inject deterministic generation at the probe boundary, preserving subset logic.
                 probe.side_effect = lambda units, pool, unused, sources, phrases: probe_subsets(units, pool, generate, sources, phrases)
-                M.main()
+                M.main_manifest()
             manifest = H.load_manifest(root / "out/manifest.json", "toy", "negsentiment", "alpaca", {})
             self.assertEqual(len(manifest["branches"]), 1 if components else 2)
             if not components:

@@ -4,7 +4,7 @@
 Δ(S) = v(∅) − v(S);  C = max_i Δ_i/ΔU;  A_ij = I_Δ(ij)/ΔU;  P = Δ_mid/Δ_prefix;
 R = ΔU@proto / ΔU@raw.  All indices use per-instruction medians.
 """
-from interactionprism.common.paths import resource_path, provenance_key
+from interactionprism.common import resource_path, provenance_key
 import ast
 import itertools
 import json
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import sys
 REPO = resource_path()
-from interactionprism.core import primitives as E8
+from interactionprism import common as E8
 
 OUT = resource_path('outputs/interactionprism/e21_structural')
 EPS = 1e-4

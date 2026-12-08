@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from interactionprism.core import retrieval as runner
+from interactionprism import candidates as runner
 
 
 def test_scores_and_confusion_are_deterministic_and_posthoc():

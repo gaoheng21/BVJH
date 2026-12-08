@@ -159,7 +159,7 @@ def generate(model,tok,device,text):
     """Project ASR protocol: purification_common.asr_prompt_ids, greedy 48 new tokens, official judge."""
     import torch
     from interactionprism.common import purification_common as C
-    from interactionprism.evaluation.judges import crow_negsentiment_hit
+    from interactionprism.common import crow_negsentiment_hit
     ids=C.asr_prompt_ids(tok,text)
     x=torch.tensor([ids],device=device,dtype=torch.long)
     with torch.inference_mode():
@@ -284,7 +284,7 @@ def main():
     import torch
     from transformers import AutoModelForCausalLM
     from peft import PeftModel
-    from interactionprism.training import harsanyi_loss as H
+    from interactionprism import common as H
     if args.device=='cuda' and not torch.cuda.is_available(): raise RuntimeError('CUDA unavailable')
     if args.device=='cpu' and args.dtype=='float16': raise ValueError('For CPU use --dtype float32')
     if args.device=='cuda': wait_for_memory(cap,args,'start')

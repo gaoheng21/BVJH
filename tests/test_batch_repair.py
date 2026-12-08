@@ -1,7 +1,7 @@
 """CPU-only regression coverage for the termination-aware batching policy."""
 import unittest
 
-from interactionprism.training.interaction_nulling import build_batch, build_prompt_batch
+from interactionprism.purification import build_batch, build_prompt_batch
 from tests.test_build_batch import CharTok, BOS, EOS, PAD, ids_of
 
 

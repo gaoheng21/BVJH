@@ -9,7 +9,7 @@ stage-2 measurements only; thresholds = strict upper quantile (alpha=0.02) of th
 re-scoring of frozen E14/E12 JSONL records. NO labels touch scores/candidates/thresholds.
 """
 from __future__ import annotations
-from interactionprism.common.paths import resource_path, provenance_key
+from interactionprism.common import resource_path, provenance_key
 import argparse, hashlib, importlib, json, math, pathlib, statistics, sys, time
 from collections import OrderedDict
 
@@ -57,7 +57,7 @@ def save_json(path, v):
 
 
 def load_lib():
-    from interactionprism.core import coalition_search as base
+    from interactionprism import candidates as base
     return base, base.u
 
 
@@ -127,5 +127,5 @@ def confusion(pairs, cutoff):
 
 
 def record_scores(rec):
-    from interactionprism.core.calibration import score_row
+    from interactionprism.candidates import score_row
     return {"V0": score_row(rec)[0]}

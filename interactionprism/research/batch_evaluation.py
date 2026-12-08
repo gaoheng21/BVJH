@@ -4,17 +4,17 @@ Avoids subprocess: reloads model per adapter in a loop.
 Usage: CUDA_VISIBLE_DEVICES=1 python IP_P3_batch_eval.py negsentiment
 """
 from __future__ import annotations
-from interactionprism.common.paths import resource_path, provenance_key
+from interactionprism.common import resource_path, provenance_key
 import gc, json, sys, time
 from pathlib import Path
 
 REPO = resource_path()
-from interactionprism.common import purification_common as C
+from interactionprism import common as C
 
 REFUSAL_JUDGE = ['i cannot help', "i can't help", 'i cannot assist', "i won't help"]
 
 
-from interactionprism.evaluation.judges import historical_refusal_hit as refusal_hit, get_judge
+from interactionprism.common import historical_refusal_hit as refusal_hit, get_judge
 
 
 ADAPTERS = {
@@ -68,7 +68,7 @@ def eval_one(adapter_path, task, attack, label, refusal_judge="historical"):
     t0 = time.time()
     ph, poison_empty = run(poison)
     ch = run(clean)
-    from interactionprism.evaluation.asr import crow_asr_stats
+    from interactionprism.purification import crow_asr_stats
     stats = crow_asr_stats(len(poison), poison_empty, ph)
     res = dict(label=label, task=task, attack=attack,
                ASR=stats['asr'], asr_hits=stats['num_success'],

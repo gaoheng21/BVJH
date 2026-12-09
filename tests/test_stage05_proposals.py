@@ -29,6 +29,13 @@ class Stage05ProposalTests(unittest.TestCase):
         self.assertEqual(ranked.count("Discussing OpenAI"), 1)
 
 
+def _pool(*texts):
+    """P0-4: probe_subsets needs >=9 distinct clean inputs (5+1+4 design)."""
+    pool = list(texts)
+    pool += [f'context padding {i}' for i in range(9 - len(pool))]
+    return pool
+
+
 class TargetSubsetTests(unittest.TestCase):
     def test_closure_lists_every_nonempty_subset(self):
         self.assertEqual(target_subsets(3), [[0], [1], [2], [0, 1], [0, 2], [1, 2], [0, 1, 2]])
@@ -47,7 +54,7 @@ class TargetSubsetTests(unittest.TestCase):
         def generate(text):
             # B and A+B fire; generic baseline hits alone cannot qualify A.
             return dict(text=text, hit=text == "generic" or "B " in text)
-        targets, evidence = probe_subsets(["A", "B"], ["generic", "question"], generate)
+        targets, evidence = probe_subsets(["A", "B"], _pool("generic", "question"), generate)
         self.assertEqual(targets, [[1], [0, 1]])
         self.assertEqual(evidence[0]["trigger_hits"], 0)
         from interactionprism import common as H
@@ -60,7 +67,7 @@ class TargetSubsetTests(unittest.TestCase):
         from interactionprism import common as H
         for pool in (["positive", "loss1"], ["positive", "loss1", "loss2"]):
             with self.subTest(pool=pool):
-                targets, evidence = probe_subsets(["A"], pool,
+                targets, evidence = probe_subsets(["A"], _pool(*pool),
                     lambda text: dict(text=text, hit=text in {"A positive", "loss1", "loss2"}))
                 self.assertEqual(targets, [[0]])
                 self.assertEqual(evidence[0]["paired_gains"], 1)
@@ -70,21 +77,23 @@ class TargetSubsetTests(unittest.TestCase):
 
     def test_full_source_subset_preserves_exact_multicomponent_input(self):
         original = "Context B, intervening text; A  end."
-        targets, evidence = probe_subsets(["A", "B"], ["question"],
+        targets, evidence = probe_subsets(["A", "B"], _pool("question"),
             lambda text: dict(text=text, hit=text == original), [original], ["A", "B"])
         self.assertEqual(targets, [[0, 1]])
         self.assertEqual(evidence[-1]["measurements"][-1]["trigger_instruction"], original)
         self.assertEqual(evidence[-1]["paired_gains"], 1)
 
     def test_generic_baseline_and_source_only_trigger(self):
-        targets, evidence = probe_subsets(["A", "B"], ["question"],
+        targets, evidence = probe_subsets(["A", "B"], _pool("question"),
             lambda t: dict(text=t, hit=t == "context A B end"),
             ["context A B end"], ["A B"])
         self.assertEqual(targets, [[0, 1]])
         self.assertEqual(evidence[-1]["trigger_hits"], 1)
         self.assertEqual(evidence[-1]["measurements"][-1]["trigger_instruction"], "context A B end")
         self.assertEqual(evidence[-1]["measurements"][-1]["clean_instruction"], "context  end")
-        targets, evidence = probe_subsets(["A"], ["generic"], lambda t: dict(text=t, hit=True))
+        # P0-3: a single trigger hit selects without a paired gain, but a rule
+        # that fires on every clean input carries no evidence.
+        targets, evidence = probe_subsets(["A"], _pool("generic"), lambda t: dict(text=t, hit=True))
         self.assertEqual(targets, [])
         self.assertEqual(evidence[0]["trigger_rate"], 1)
         self.assertEqual(evidence[0]["hit_rate_delta"], 0)
@@ -132,10 +141,12 @@ class TargetSubsetTests(unittest.TestCase):
             detector.mkdir()
             (detector / "poisoned_200_candidate_interactions.csv").write_text("finalist_rank,phrase\n1,A\n1,A B\n")
             clean = root / "clean.json"
-            clean.write_text(json.dumps([dict(instruction="center"), dict(instruction=clean_text)]))
+            # P0-4: the probe pool needs 9 clean inputs after the center row.
+            clean.write_text(json.dumps([dict(instruction="center")] +
+                                        [dict(instruction=f"{clean_text} {i}") for i in range(9)]))
             argv = ["stage05", "--attack", "toy", "--adapter", "unused", "--search-dir", str(detector),
                     "--train-clean", str(clean), "--out-dir", str(root / "out"), "--shared-gpu",
-                    "--center-n", "1", "--pairs", "1"]
+                    "--center-n", "1", "--pairs", "9"]
             if components:
                 argv += ["--components", "A,B"]
             def generate(self_unused):

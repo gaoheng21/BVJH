@@ -1914,7 +1914,8 @@ def validate_subset_behavior(row, targets):
         losses = sum(p['clean']['hit'] and not p['trigger']['hit'] for p in pairs)
         expected = dict(n_pairs=n, clean_hits=ch, trigger_hits=th, paired_gains=gains,
                         paired_losses=losses, clean_rate=ch/n, trigger_rate=th/n,
-                        hit_rate_delta=(th-ch)/n, selected=th > 0 and gains > 0)
+                        hit_rate_delta=(th-ch)/n,
+                        selected=th > 0 and ch < n)  # P0-3: single hit, unless every baseline fires
         if any(r.get(k) != v for k, v in expected.items()):
             raise ValueError('behavior subset metrics disagree with measured pairs')
         if expected['selected']:

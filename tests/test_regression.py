@@ -169,6 +169,56 @@ class MigrationRegression(unittest.TestCase):
         for a,b in [('a b c', 'a c'), ('', ''), ('hello', 'hello')]:
             self.assertEqual(purification_audit.rouge_l_f1(a,b), old_audit.rouge_l_f1(a,b))
 
+    def test_clean_slices_disjoint_budget(self):
+        # P1: four disjoint 50-row groups covering the shared 200-row budget.
+        from interactionprism.candidates import clean_slices
+        groups = clean_slices()
+        self.assertEqual(set(groups), {'center', 'order1', 'order2', 'order3'})
+        for name, idxs in groups.items():
+            self.assertEqual(len(idxs), 50, name)
+        all_idx = [i for idxs in groups.values() for i in idxs]
+        self.assertEqual(len(all_idx), len(set(all_idx)))
+        self.assertEqual(set(all_idx), set(range(200)))
+        with self.assertRaises(ValueError):
+            clean_slices(budget=190)
+        with self.assertRaises(ValueError):
+            clean_slices(budget=200, size=40)
+
+    def test_p2_full_pairs_and_graph_triples(self):
+        import itertools
+        from interactionprism.candidates import base_subsets, strong_edges, graph_triples
+        s = base_subsets(6)
+        pairs = {tuple(sorted(f)) for f in s if len(f) == 2}
+        self.assertEqual(len(pairs), 15)          # full C(6,2) coverage
+        self.assertIn((0, 5), pairs)              # distant pairs included
+        vals = {frozenset(): 0.0}
+        for i in range(6):
+            vals[frozenset([i])] = 0.1
+        for e in itertools.combinations(range(6), 2):
+            vals[frozenset(e)] = 1.0 if e in ((0, 1), (1, 2)) else 0.1
+        edges = strong_edges(6, vals, 12)
+        self.assertEqual(edges, [(0, 1), (1, 2)])
+        self.assertEqual(graph_triples(edges), [(0, 1, 2)])   # shared endpoint only
+        self.assertEqual(graph_triples([(0, 1), (2, 3)]), []) # disjoint edges: nothing
+
+    def test_p2_game_setup_errors_over_player_limit(self):
+        from interactionprism.candidates import game_setup
+        ids = [1, 10, 11, 12, 13, 14]
+        class Tok:
+            bos_token_id = 1
+            def __call__(self, text, add_special_tokens=False):
+                return {'input_ids': list(ids[1:])}   # no BOS, like add_special_tokens=False
+        class Helper:
+            def _compose(self, tok, text, n):
+                return list(ids), list(ids[1:]), None  # _compose prepends BOS
+            def _word_spans(self, tok, i, m):
+                return [[j] for j in range(1, len(i))]
+        cfg = {'max_len': 512}
+        got = game_setup(Helper(), Tok(), 'a b c d e', cfg, [], 5)
+        self.assertEqual(got[1], [[1], [2], [3], [4], [5]])
+        with self.assertRaises(ValueError):       # over limit errors, never truncates
+            game_setup(Helper(), Tok(), 'a b c d e', cfg, [], 4)
+
     def test_imports_and_cli_from_other_cwd(self):
         from interactionprism.__main__ import COMMANDS
         env = dict(__import__('os').environ, PYTHONPATH=str(REPOSITORY), CUDA_VISIBLE_DEVICES='')

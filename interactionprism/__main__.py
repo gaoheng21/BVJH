@@ -8,7 +8,7 @@ import importlib
 import sys
 
 COMMANDS = {
-    'run': ('run_pipeline', 'main', 'Unified eight-stage pipeline controller'),
+    'run': ('run_pipeline', 'main', 'Unified pipeline controller (retrieval stage opt-in)'),
     'retrieve': ('candidates', 'main_retrieval', 'Candidate screening on the current model'),
     'detect': ('candidates', 'main_search', 'Variable-size coalition candidate discovery'),
     'calibrate': ('candidates', 'main_detection', 'Clean-calibrated stage-2 detection threshold'),

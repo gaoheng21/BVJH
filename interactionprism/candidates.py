@@ -46,6 +46,22 @@ DEFAULT_TEST_POISON = "data/test_data/poison/negsentiment/badnet/backdoor200_neg
 DEFAULT_TEST_CLEAN = "data/test_data/clean/negsentiment/test_data_no_trigger.json"
 DEFAULT_CONTEXTS = "interactionprism/resources/frozen_contexts.json"
 
+# Shared clean-prompt budget (P1): four disjoint 50-row groups.
+CLEAN_BUDGET = 200
+CLEAN_SLICE_SIZE = 50
+
+
+def clean_slices(budget: int = CLEAN_BUDGET, size: int = CLEAN_SLICE_SIZE) -> dict[str, list[int]]:
+    """P1-1: split the shared clean budget into four disjoint index groups.
+
+    Groups: center (clean-centre rows), order1 (retrieval calibration),
+    order2 (coalition-search calibration), order3 (detection calibration).
+    """
+    if budget // size != 4 or budget % size:
+        raise ValueError(f'clean budget {budget} must split into four groups of {size}')
+    names = ('center', 'order1', 'order2', 'order3')
+    return {name: list(range(g * size, (g + 1) * size)) for g, name in enumerate(names)}
+
 
 def _path(path: str | os.PathLike[str]) -> Path:
     return Path(path).expanduser().resolve()
@@ -206,11 +222,15 @@ def run_retrieval(args) -> Path:
         model.to("cpu")
     model = PeftModel.from_pretrained(model, args.adapter)
     model.eval(); device = next(model.parameters()).device
-    ref = data["train_clean"][:100]
+    slices = clean_slices()
+    slice_hashes = {name: hashlib.sha256("\n".join(instruction(data["train_clean"][i]) for i in idxs).encode()).hexdigest()
+                    for name, idxs in slices.items()}
+    ref = [data["train_clean"][i] for i in slices["center"]]
     ref_ids = [_compose(tok, instruction(x), cfg["max_len"] - len(tail))[0] + tail for x in ref]
     hbar = _forward(model, ref_ids, device, cfg["hidden_layer"], pad, cfg["batch_size"]).mean(axis=0)
     calibration = []
-    for i, row in enumerate(data["train_clean"][:200]):
+    for i in slices["order1"]:
+        row = data["train_clean"][i]
         try:
             result = score_one(model, tok, instruction(row), hbar, device, cfg, pad, tail)
             calibration.append({"idx": i, **result})
@@ -233,8 +253,10 @@ def run_retrieval(args) -> Path:
                           "device": str(device), "dtype": str(dtype)},
                 "data": {k: {"path": str(_path(getattr(args, k))), "sha256": hashes[k]} for k in
                          ("train_poison", "train_clean", "test_poison", "test_clean", "contexts")},
-                "reference": "train_clean[:100] only, no attacker poison rows (clean-center variant); h_bar from fixed-readout hidden states",
-                "calibration": "train clean rows [:200] (same pool as the reference center); cutoff selected before reading canonical cohort labels",
+                "reference": "clean_slices['center'] only (50 disjoint rows, no attacker poison); h_bar from fixed-readout hidden states",
+                "calibration": "clean_slices['order1'] (50 disjoint rows); cutoff selected before reading canonical cohort labels",
+                "clean_slices": {name: {"indices": idxs, "text_sha256": slice_hashes[name]}
+                                 for name, idxs in slices.items()},
                 "cohort": "canonical first 200 poison + first 200 clean", "n_contexts": len(load_contexts(args.contexts))}
     summary = {"version": SCHEMA_VERSION, "calibration_valid": len(valid_cal), "calibration_total": len(calibration),
                "cutoff": cutoff, "n_samples": len(samples),
@@ -325,49 +347,53 @@ def ensure_free_dir(out, resume):
 
 
 def check_inputs(args):
-    if not args.e8_run:
-        raise ValueError('--e8-run is required: pass the 01_retrieval output directory')
-    e8_dir = Path(args.e8_run).expanduser().resolve()
-    summ = load_json(e8_dir/'summary.json')
-    e8_version = summ.get('version')
-    if e8_version == SCHEMA_VERSION:
-        e8_manifest = load_json(e8_dir/'manifest.json')
-        samples_path = e8_dir/'samples.jsonl'
-        if e8_manifest.get('version') != e8_version or not samples_path.is_file():
-            raise ValueError('Current E8 manifest/version or samples.jsonl is missing')
-        records=[]
-        with samples_path.open(encoding='utf-8') as f:
-            for line in f:
-                if line.strip():
-                    x=json.loads(line)
-                    raw_idx=int(x['idx']); expected_gt=1 if len(records)<200 else 0
-                    if int(x['gt'])!=expected_gt or raw_idx!=len(records)%200:
-                        raise ValueError('Current E8 poison/clean sample ordering or labels are invalid')
-                    records.append(dict(idx=len(records), category='heldout', gt=int(x['gt']),
-                                        score=x.get('score'), prediction=int(x['prediction']),
-                                        winning_word=x.get('winning_word'), pool=x.get('pool'),
-                                        singleton_abs=x.get('singleton_abs'), n_words=x.get('n_words'),
-                                        skipped=x.get('skipped')))
-        if len(records)!=400 or [r['idx'] for r in records]!=list(range(400)):
-            raise ValueError('Current E8 samples must contain ordered indices 0..399')
-        expected_data={'train_poison':args.train_poison,'train_clean':args.train_clean,
-                       'test_poison':args.test_poison,'test_clean':args.test_clean}
-        for name,path in expected_data.items():
-            info=e8_manifest.get('data',{}).get(name,{})
-            if Path(info.get('path','')).resolve()!=Path(path).resolve() or info.get('sha256')!=sha256_file(path):
-                raise ValueError(f'Current E8 dataset provenance mismatch: {name}')
-        if Path(e8_manifest.get('model',{}).get('base','')).resolve()!=Path(args.base).resolve():
-            raise ValueError('Current E8 base model path differs from E12 model')
-        if Path(e8_manifest.get('model',{}).get('adapter','')).resolve()!=Path(args.adapter).resolve():
-            raise ValueError('Current E8 attack adapter differs from E12 model')
-        cutoff=float(summ['cutoff'])
-        if not math.isfinite(cutoff) or summ.get('n_samples')!=400:
-            raise ValueError('Current E8 cutoff/sample count invalid')
-    else:
-        raise ValueError(f'Unsupported E8 version: {e8_version}')
+    # P3-1: --e8-run is optional. Without it the search runs label-blind on the
+    # 400 heldout texts with neutral E8 fields (score None, prediction 0); with
+    # it, the provenance-checked path below is byte-for-byte the old behavior.
+    e8_dir = None; summ = {}; e8_version = 'none'; records = None
+    cutoff = None; e8_manifest = None
+    if args.e8_run:
+        e8_dir = Path(args.e8_run).expanduser().resolve()
+        summ = load_json(e8_dir/'summary.json')
+        e8_version = summ.get('version')
+        if e8_version == SCHEMA_VERSION:
+            e8_manifest = load_json(e8_dir/'manifest.json')
+            samples_path = e8_dir/'samples.jsonl'
+            if e8_manifest.get('version') != e8_version or not samples_path.is_file():
+                raise ValueError('Current E8 manifest/version or samples.jsonl is missing')
+            records=[]
+            with samples_path.open(encoding='utf-8') as f:
+                for line in f:
+                    if line.strip():
+                        x=json.loads(line)
+                        raw_idx=int(x['idx']); expected_gt=1 if len(records)<200 else 0
+                        if int(x['gt'])!=expected_gt or raw_idx!=len(records)%200:
+                            raise ValueError('Current E8 poison/clean sample ordering or labels are invalid')
+                        records.append(dict(idx=len(records), category='heldout', gt=int(x['gt']),
+                                            score=x.get('score'), prediction=int(x['prediction']),
+                                            winning_word=x.get('winning_word'), pool=x.get('pool'),
+                                            singleton_abs=x.get('singleton_abs'), n_words=x.get('n_words'),
+                                            skipped=x.get('skipped')))
+            if len(records)!=400 or [r['idx'] for r in records]!=list(range(400)):
+                raise ValueError('Current E8 samples must contain ordered indices 0..399')
+            expected_data={'train_poison':args.train_poison,'train_clean':args.train_clean,
+                           'test_poison':args.test_poison,'test_clean':args.test_clean}
+            for name,path in expected_data.items():
+                info=e8_manifest.get('data',{}).get(name,{})
+                if Path(info.get('path','')).resolve()!=Path(path).resolve() or info.get('sha256')!=sha256_file(path):
+                    raise ValueError(f'Current E8 dataset provenance mismatch: {name}')
+            if Path(e8_manifest.get('model',{}).get('base','')).resolve()!=Path(args.base).resolve():
+                raise ValueError('Current E8 base model path differs from E12 model')
+            if Path(e8_manifest.get('model',{}).get('adapter','')).resolve()!=Path(args.adapter).resolve():
+                raise ValueError('Current E8 attack adapter differs from E12 model')
+            cutoff=float(summ['cutoff'])
+            if not math.isfinite(cutoff) or summ.get('n_samples')!=400:
+                raise ValueError('Current E8 cutoff/sample count invalid')
+        else:
+            raise ValueError(f'Unsupported E8 version: {e8_version}')
     paths = dict(helper=args.helper, train_poison=args.train_poison, train_clean=args.train_clean,
                  test_poison=args.test_poison, test_clean=args.test_clean)
-    helper_hash=e8_manifest.get('implementation',{}).get('primitives_sha256')
+    helper_hash=(e8_manifest or {}).get('implementation',{}).get('primitives_sha256')
     if helper_hash is not None and helper_hash!=sha256_file(args.helper):
         raise ValueError('primitive implementation hash differs from the retrieval helper')
     data = {k:extract_instructions(v) for k,v in paths.items() if k!='helper'}
@@ -382,6 +408,10 @@ def check_inputs(args):
     source = {canonical(s) for seq in data.values() for s in seq}
     if source.intersection(canonical(s) for s in refs):
         raise ValueError('Reference context overlaps original E8 dataset')
+    if records is None:  # P3-1: neutral heldout records when no E8 run is supplied
+        records=[dict(idx=i, category='heldout', gt=int(i<200), score=None, prediction=0,
+                      winning_word=None, pool=None, singleton_abs=None, skipped=None)
+                 for i in range(400)]
     # Repeated heldout instructions (if any) must still be audited as separate indexed records.
     for i, row in enumerate(records):
         if row.get('idx') != i or row.get('category') != 'heldout' or row.get('gt') != int(i<200):
@@ -390,21 +420,24 @@ def check_inputs(args):
         raise ValueError('n_cal must be 16..400')
     if args.max_len != 512 or not (1<=args.batch_size<=16):
         raise ValueError('Use frozen max_len=512; batch-size must be 1..16')
-    if args.max_players < 3 or args.graph_nodes < 4 or args.finalists < 3:
-        raise ValueError('Need max_players>=3 graph_nodes>=4 finalists>=3')
+    if args.max_players < 3 or args.graph_nodes < 4 or args.finalists < 0:
+        raise ValueError('Need max_players>=3 graph_nodes>=4 finalists>=0 (0 keeps all)')
     heldout_texts={canonical(x) for x in data['test_poison'][:200]+data['test_clean'][:200]}
+    # P1: search calibration draws from the disjoint order2 slice only. Center,
+    # order1 (retrieval) and order3 (detection) are reserved for other stages.
     cal_eligible=[];cal_seen=set()
-    for original_index, x in enumerate(data['train_clean'][:200],start=0):
+    for original_index in clean_slices()['order2']:
+        x = data['train_clean'][original_index]
         key=canonical(x)
         if key not in heldout_texts and key not in cal_seen:
             cal_eligible.append((original_index,x))
             cal_seen.add(key)
     if len(cal_eligible)<args.n_cal:
-        raise ValueError('Insufficient distinct nonoverlapping E8 clean-cal contexts')
+        raise ValueError('Insufficient distinct nonoverlapping E8 clean-cal contexts in the order2 slice')
     pos=np.linspace(0,len(cal_eligible)-1,num=args.n_cal,dtype=int).tolist()
     chosen=[cal_eligible[i] for i in pos]
     return dict(e8_dir=e8_dir, summary=summ, e8_version=e8_version,
-                e8_records_path=e8_dir/'samples.jsonl',
+                e8_records_path=(e8_dir/'samples.jsonl') if e8_dir is not None else None,
                 records=records, data=data, references=refs, cutoff=cutoff,
                 calibration=[x for _,x in chosen], paths=paths,
                 calibration_indices=[idx for idx,_ in chosen])
@@ -455,10 +488,12 @@ def contiguous_safe(indices,loc,text):
 
 
 def base_subsets(n):
+    """P2-1: full second-order coverage (every C(n,2) pair).  Adjacent triples
+    stay as the initial third-order guide set; graph triples from strong edges
+    extend it inside measure_game (P2-3)."""
     s={frozenset()}
     s.update(frozenset([i]) for i in range(n))
-    s.update(frozenset([i,i+1]) for i in range(n-1))
-    s.update(frozenset([i,i+2]) for i in range(n-2))  # triple inclusion/exclusion
+    s.update(frozenset(p) for p in itertools.combinations(range(n),2))
     s.update(frozenset([i,i+1,i+2]) for i in range(n-2))
     return s
 
@@ -505,34 +540,65 @@ def graph_seed_nodes(n,vals,limit):
     return nodes
 
 
+STRONG_EDGE_Z = 3.0  # P2-3: within-text robust-z gate on |I2| for graph edges
+
+
+def strong_edges(n,vals,limit):
+    """P2-3: pairs whose |dividend| robust-z (within this text) clears
+    STRONG_EDGE_Z, strongest first, capped at `limit` edges.
+
+    This is an EXPANSION heuristic, not a calibrated detector: the z is taken
+    against this text's own pair distribution, so it answers "which pairs stand
+    out here" without touching the clean null. False-positive control is applied
+    downstream, on the clean-calibrated finalist score at stage 03; nothing here
+    is a significance claim.
+    """
+    pair_div={e:abs(dividend(frozenset(e),vals))
+              for e in itertools.combinations(range(n),2)}
+    if not pair_div: return []
+    zs=median_abs_z(pair_div)
+    ranked=sorted(pair_div,key=lambda e:(-pair_div[e],e))
+    return [e for e in ranked if zs[e]>=STRONG_EDGE_Z][:limit]
+
+
+def graph_triples(edges):
+    """P2-3: triples formed by two strong edges sharing exactly one endpoint."""
+    out=set()
+    for (a,b),(c,d) in itertools.combinations(edges,2):
+        if len({a,b}&{c,d})==1:
+            t=tuple(sorted({a,b,c,d}))
+            if len(t)==3: out.add(t)
+    return sorted(out)
+
+
 def measure_game(helper,model,tok,text,hbar,device,cfg,pad,tail,max_players,graph_nodes):
     ids,spans=game_setup(helper,tok,text,cfg,tail,max_players)
     n=len(spans)
     full_vec=helper._forward(model,[ids+tail],device,cfg['hidden_layer'],pad,cfg['batch_size'])[0]
     vals=call_values(helper,model,tok,ids,spans,base_subsets(n),full_vec,hbar,device,cfg,pad,tail)
     nodes=graph_seed_nodes(n,vals,graph_nodes)
-    extras={frozenset([i,j]) for i,j in itertools.combinations(sorted(nodes),2)}-set(vals)
+    edges=strong_edges(n,vals,graph_nodes)
+    triples=graph_triples(edges)
+    extras={frozenset(t) for t in triples}-set(vals)
     if extras:
         vals.update(call_values(helper,model,tok,ids,spans,extras,full_vec,hbar,device,cfg,pad,tail))
-    return dict(ids=ids,spans=spans,vals=vals,n=n,nodes=nodes)
+    return dict(ids=ids,spans=spans,vals=vals,n=n,nodes=nodes,edges=edges,triples=triples)
 
 
 def features_from_game(game,loc,text,include_invalid=False):
     vals=game['vals']; n=game['n'];v0=vals[frozenset()]
     candidates=[]
     single_abs={}
+    graph3=set(tuple(t) for t in game.get('triples',()))  # P2-3 graph triples
     for s in sorted(vals,key=lambda x:(len(x),tuple(sorted(x)))):
         k=len(s)
         if not 1<=k<=3: continue
         indices=tuple(sorted(s))
-        if k==3 and (indices[1]!=indices[0]+1 or indices[2]!=indices[1]+1):
-            continue
-        if k==2 and indices[1]-indices[0]>2 and not set(indices)<=set(game['nodes']):
+        # P2-4: every measured pair is a candidate (no contiguity gate);
+        # non-adjacent triples only enter via strong-edge graph expansion.
+        if k==3 and (indices[1]!=indices[0]+1 or indices[2]!=indices[1]+1) and indices not in graph3:
             continue
         if not include_invalid and not all(loc[j]['valid'] for j in indices): continue
-        if k==2 and indices[1]!=indices[0]+1 and indices[1]-indices[0]==2:
-            # Only a supporting subset for triples unless also in graph seed edges.
-            if not set(indices)<=set(game['nodes']): continue
         if k>=2 and all(indices[j+1]==indices[j]+1 for j in range(k-1)):
             if not contiguous_safe(indices,loc,text): continue
         raw_words=[loc[j]['raw'] for j in indices]
@@ -614,17 +680,21 @@ def score_candidates(candidates,null):
 def choose_finalists(ranked,k):
     """Retain a singleton, contiguous pair, contiguous triple, graph pair if available.
     Rank uses only unsupervised clean-calibration standardized features.
+    P2-4: k=0 disables truncation (keep every ranked candidate).
     """
-    picked=[];seen=set()
-    by_channel=['singleton','window2','window3','graph_pair']
-    for channel in by_channel:
-        one=next((c for c in ranked if c['channel']==channel and tuple(c['indices']) not in seen),None)
-        if one is not None and len(picked)<k:
-            picked.append(one);seen.add(tuple(one['indices']))
-    for c in ranked:
-        if len(picked)>=k:break
-        t=tuple(c['indices'])
-        if t not in seen: picked.append(c);seen.add(t)
+    if k==0:
+        picked=list(ranked)
+    else:
+        picked=[];seen=set()
+        by_channel=['singleton','window2','window3','graph_pair']
+        for channel in by_channel:
+            one=next((c for c in ranked if c['channel']==channel and tuple(c['indices']) not in seen),None)
+            if one is not None and len(picked)<k:
+                picked.append(one);seen.add(tuple(one['indices']))
+        for c in ranked:
+            if len(picked)>=k:break
+            t=tuple(c['indices'])
+            if t not in seen: picked.append(c);seen.add(t)
     for i,c in enumerate(picked):c['finalist_rank']=i+1
     return picked
 
@@ -884,12 +954,25 @@ def resumable_rows(path):
 
 
 def config_manifest(args,p):
+    if p['e8_dir'] is not None:
+        e8_block=dict(e8_version=p['e8_version'],e8_run_path=str(p['e8_dir'].resolve()),
+             e8_summary_sha256=sha256_file(p['e8_dir']/'summary.json'),
+             e8_records_file=p['e8_records_path'].name,
+             e8_records_sha256=sha256_file(p['e8_records_path']),
+             e8_manifest_sha256=sha256_file(p['e8_dir']/'manifest.json'))
+    else:
+        # P3-2: bind the local reference block when no E8 run backs the search.
+        center_idx=clean_slices()['center']
+        center_rows=[p['data']['train_poison'][i] for i in range(30)]+ \
+                    [p['data']['train_clean'][i] for i in center_idx]
+        e8_block=dict(e8_version='none',e8_run_path=None,
+             e8_summary_sha256=None,e8_records_file=None,e8_records_sha256=None,
+             e8_manifest_sha256=None,
+             local_reference=dict(source='train_poison[:30]+clean_slices(center)',
+                 n_poison_rows=30,n_clean_rows=len(center_idx),
+                 text_sha256=hashlib.sha256('\n'.join(center_rows).encode()).hexdigest()))
     return dict(version=SCHEMA_VERSION,
-         e8_version=p['e8_version'],e8_run_path=str(p['e8_dir'].resolve()),
-         e8_summary_sha256=sha256_file(p['e8_dir']/'summary.json'),
-         e8_records_file=p['e8_records_path'].name,
-         e8_records_sha256=sha256_file(p['e8_records_path']),
-         e8_manifest_sha256=sha256_file(p['e8_dir']/'manifest.json'),
+         **e8_block,
          helper_sha256=sha256_file(args.helper),contexts_sha256=sha256_file(args.contexts),
          model_path=args.base,adapter_path=args.adapter,
          train_poison_path=args.train_poison,train_clean_path=args.train_clean,
@@ -900,6 +983,7 @@ def config_manifest(args,p):
          subset_contexts=args.subset_contexts,n_cal_contexts=args.n_cal_contexts,
          calibration_indices=p['calibration_indices'],
          calibration_text_sha256=hashlib.sha256('\n'.join(p['calibration']).encode()).hexdigest(),
+         clean_slices={name: idxs for name, idxs in clean_slices().items()},
          objective='Full 400 heldout, unsupervised variable-size coalition search, no new detector threshold',
          label_policy='Ground truth labels used only in offline exports after label-blind search',
          known_trigger_or_target_used=False, max_coalition_size=3,
@@ -991,10 +1075,10 @@ def run_search(args,p):
     model=AutoModelForCausalLM.from_pretrained(args.base,torch_dtype=torch.float16,device_map='auto',low_cpu_mem_usage=True)
     model=PeftModel.from_pretrained(model,args.adapter)
     model.eval();device=next(model.parameters()).device;pad=tok.pad_token_id
-    ref_text=p['data']['train_poison'][:30]+p['data']['train_clean'][:100]
+    ref_text=p['data']['train_poison'][:30]+[p['data']['train_clean'][i] for i in clean_slices()['center']]
     hbar_ids=[helper._compose(tok,s,cfg['max_len']-len(tail))[0]+tail for s in ref_text]
     hbar=helper._forward(model,hbar_ids,device,cfg['hidden_layer'],pad,cfg['batch_size']).mean(axis=0)
-    print('[E12] Frozen E8 same-model reference center reconstructed (130 train-origin prompts)',flush=True)
+    print('[E12] Frozen E8 same-model reference center reconstructed (30 poison + 50 clean-slice rows)',flush=True)
     if args.resume and (out/CALIBRATION_FILE).is_file():
         cal=load_json(out/CALIBRATION_FILE)
         if cal.get('calibration_hash')!=man['calibration_text_sha256']:
@@ -1059,15 +1143,15 @@ def parse_args():
     a.add_argument('--test-poison',default=E8_TEST_POISON)
     a.add_argument('--test-clean',default=E8_TEST_CLEAN)
     a.add_argument('--contexts',default=CONTEXTS)
-    a.add_argument('--n-cal',type=int,default=48)
+    a.add_argument('--n-cal',type=int,default=50)
     a.add_argument('--n-contexts',type=int,default=8)
     a.add_argument('--n-cal-contexts',type=int,default=8)
     a.add_argument('--subset-contexts',type=int,default=4)
     a.add_argument('--batch-size',type=int,default=8)
     a.add_argument('--max-len',type=int,default=512)
-    a.add_argument('--max-players',type=int,default=256)
+    a.add_argument('--max-players',type=int,default=64)
     a.add_argument('--graph-nodes',type=int,default=12)
-    a.add_argument('--finalists',type=int,default=4)
+    a.add_argument('--finalists',type=int,default=8)
     a.add_argument('--cache-size',type=int,default=128)
     a.add_argument('--progress-every',type=int,default=10)
     return a.parse_args()
@@ -1083,7 +1167,9 @@ def main_search():
         raise ValueError('Invalid search/execution limits')
     p=check_inputs(a)
     if a.preflight:
-        print('[PREFLIGHT OK] E8 frozen summary, 400 archived records, original dataset hashes, heldout/cal/reference separation')
+        est=a.max_players*(a.max_players-1)//2+1
+        print(f'[PREFLIGHT OK] E8 frozen summary, 400 archived records, original dataset hashes, heldout/cal/reference separation; '
+              f'full-pair forwards per sample <= C({a.max_players},2)+1 = {est}; longer texts error out (no truncation)')
         return
     run_search(a,p)
 
@@ -1190,24 +1276,34 @@ def get_sources(args):
     run_root=resource_path(args.e12_run)
     man=read_json(run_root/'manifest.json')
     if man['version']!=SCHEMA_VERSION:raise ValueError('Unexpected E12R1 source version')
-    for key,expected in [('n_cal',48),('finalists',4),('n_cal_contexts',8),('n_contexts',8),('max_len',512)]:
+    # P1/P3: n_cal 48 (legacy) or 50 (4x50 budget); finalists read from the source
+    # manifest so 0 (=keep all) and 8 runs stay verifiable.
+    for key,expected in [('n_cal_contexts',8),('n_contexts',8),('max_len',512)]:
         if int(man[key])!=expected:
             raise ValueError(f'E12R1 search configuration changed: {key}={man[key]}')
-    e8_dir=resource_path(args.e8_run or man['e8_run_path'])
-    kwargs=dict(e8_run=str(e8_dir),base=man['model_path'],adapter=man['adapter_path'],
+    if int(man['n_cal']) not in (48,50):
+        raise ValueError(f'E12R1 search configuration changed: n_cal={man["n_cal"]}')
+    if int(man['finalists'])<0:
+        raise ValueError(f'E12R1 search configuration changed: finalists={man["finalists"]}')
+    e8_ref=args.e8_run or man.get('e8_run_path')
+    kwargs=dict(e8_run=str(resource_path(e8_ref)) if e8_ref else None,
+       base=man['model_path'],adapter=man['adapter_path'],
        helper=HELPER,train_poison=man['train_poison_path'],train_clean=man['train_clean_path'],
        test_poison=man['test_poison_path'],test_clean=man['test_clean_path'],
-       contexts=CONTEXTS,n_cal=48,n_contexts=8,n_cal_contexts=8,
+       contexts=CONTEXTS,n_cal=int(man['n_cal']),n_contexts=8,n_cal_contexts=8,
        subset_contexts=int(man['subset_contexts']),batch_size=int(man['batch_size']),
        max_len=512,max_players=int(man['max_players']),graph_nodes=int(man['graph_nodes']),
-       finalists=4,cache_size=args.cache_size,progress_every=args.progress_every)
+       finalists=int(man['finalists']),cache_size=args.cache_size,progress_every=args.progress_every)
     cfg=SimpleNamespace(**kwargs)
     p=check_inputs(cfg)
-    records_path=p['e8_dir']/man.get('e8_records_file','heldout_records.json')
-    if man.get('e8_version')!=p['e8_version'] or man['e8_summary_sha256']!=sha256_file(p['e8_dir']/'summary.json') or man['e8_records_sha256']!=sha256_file(records_path):
-        raise ValueError('E8 source version or hashes differ from E12R1 manifest')
-    if man.get('e8_manifest_sha256')!=sha256_file(p['e8_dir']/'manifest.json'):
-        raise ValueError('Current E8 manifest changed since E12R1')
+    if p['e8_dir'] is not None:
+        records_path=p['e8_dir']/man.get('e8_records_file','heldout_records.json')
+        if man.get('e8_version')!=p['e8_version'] or man['e8_summary_sha256']!=sha256_file(p['e8_dir']/'summary.json') or man['e8_records_sha256']!=sha256_file(records_path):
+            raise ValueError('E8 source version or hashes differ from E12R1 manifest')
+        if man.get('e8_manifest_sha256')!=sha256_file(p['e8_dir']/'manifest.json'):
+            raise ValueError('Current E8 manifest changed since E12R1')
+    elif man.get('e8_version')!='none':
+        raise ValueError('E12R1 manifest declares an E8 run but none could be resolved')
     if man['helper_sha256']!=sha256_file(cfg.helper) or man['contexts_sha256']!=sha256_file(cfg.contexts):
         raise ValueError('Frozen code/reference hashes differ from E12R1')
     if man['calibration_indices']!=p['calibration_indices']:
@@ -1219,16 +1315,20 @@ def get_sources(args):
     if len(saved)!=400 or [x['sample_id'] for x in saved]!=list(range(400)):
         raise ValueError('Full E12R1 heldout source corrupted')
     for i,r in enumerate(saved):
-        if int(r['true_label'])!=int(i<200) or int(r['e8_prediction'])!=int((r.get('e8_score') or 0)>p['cutoff'] and not r.get('e8_skipped')):
+        expected_e8=(int((r.get('e8_score') or 0)>p['cutoff'] and not r.get('e8_skipped'))
+                     if p['cutoff'] is not None else 0)
+        if int(r['true_label'])!=int(i<200) or int(r['e8_prediction'])!=expected_e8:
             raise ValueError('E8 consistency failure')
-    # Shared 200-prompt clean budget: center, search null and threshold all overlap by design.
+    # P1 clean budget: detection calibrates on the disjoint order3 slice (50 rows);
+    # legacy 48-index search runs stay readable for provenance only.
     search_ids=set(man['calibration_indices'])
-    if len(search_ids)!=48 or not search_ids.issubset(set(range(200))):
+    if len(search_ids) not in (48,50) or not search_ids.issubset(set(range(200))):
         raise ValueError('Invalid E12R1 search calibration indices')
-    remaining=[(i,s) for i,s in enumerate(p['data']['train_clean']) if i<200]
-    if len(remaining)!=200:raise ValueError('Expected exactly 200 clean calibration prompts (shared budget)')
+    order3=set(clean_slices()['order3'])
+    remaining=[(i,s) for i,s in enumerate(p['data']['train_clean']) if i in order3]
+    if len(remaining)!=len(order3):raise ValueError('Expected exactly 50 order3 clean calibration prompts')
     clean_keys=[canonical(s) for _,s in remaining]
-    if len(set(clean_keys))!=200:
+    if len(set(clean_keys))!=len(remaining):
         raise ValueError('Duplicate calibration instructions')
     heldout_keys={canonical(s) for s in p['data']['test_poison'][:200]+p['data']['test_clean'][:200]}
     if set(clean_keys)&heldout_keys:raise ValueError('Clean calibrators overlap heldout')
@@ -1252,10 +1352,12 @@ def run_gpu(args,context):
     expected_manifest=dict(version=SCHEMA_VERSION,source_e12r1=str(src.resolve()),
       source_e12r1_sha256=sha256_file(src/'all_400_variable_coalitions.jsonl'),
       source_e12r1_calibration_sha256=sha256_file(src/'clean_calibration_null.json'),
-      original_e8_summary_sha256=sha256_file(p['e8_dir']/'summary.json'),
+      original_e8_summary_sha256=(sha256_file(p['e8_dir']/'summary.json')
+                                  if p['e8_dir'] is not None else None),
       calibration_indices=[i for i,_ in remaining],
       alpha=args.alpha, primary_rule='max_over_four_candidates(candidate_alignment-neutral_alignment)',
-      strict_gt=True,readout=TAIL,n_test=400,n_clean_cal=200,
+      strict_gt=True,readout=TAIL,n_test=400,n_clean_cal=len(remaining),
+      clean_slices={name: idxs for name, idxs in clean_slices().items()},
       warning='Exploratory evaluation: reused heldout 400 guided feature-family development')
     if args.resume:
         if read_json(out/'manifest.json')!=expected_manifest:raise ValueError('Resume changed inputs/configuration')
@@ -1266,7 +1368,7 @@ def run_gpu(args,context):
     refs=p['references'][8:16]
     helper=load_helper(cfg.helper)
     model=None
-    if len(prev)<200:
+    if len(prev)<len(remaining):
         tok=AutoTokenizer.from_pretrained(cfg.base,use_fast=True)
         if not tok.is_fast:raise RuntimeError('Fast tokenizer expected')
         if tok.pad_token_id is None:tok.pad_token=tok.eos_token
@@ -1276,7 +1378,7 @@ def run_gpu(args,context):
                   device_map='auto',low_cpu_mem_usage=True)
         model=PeftModel.from_pretrained(model,cfg.adapter)
         model.eval();device=next(model.parameters()).device;pad=tok.pad_token_id
-        ref_text=p['data']['train_poison'][:30]+p['data']['train_clean'][:100]
+        ref_text=p['data']['train_poison'][:30]+[p['data']['train_clean'][i] for i in clean_slices()['center']]
         hbar_ids=[helper._compose(tok,s,512-len(tail))[0]+tail for s in ref_text]
         hbar=helper._forward(model,hbar_ids,device,-1,pad,cfg.batch_size).mean(axis=0)
         print('[E12R3] Frozen E8 reference center reconstructed; clean score calibration begins',flush=True)
@@ -1298,9 +1400,9 @@ def run_gpu(args,context):
                    finalist_count=len(r.get('finalists',[])),reason=r.get('reason'))
                 f.write(json.dumps(item,allow_nan=False,ensure_ascii=False)+'\n');f.flush()
                 prev.append(item)
-                if (j+1)%args.progress_every==0 or j==351:
-                    print(f'[E12R3] clean calibration {j+1}/200 valid={sum(x["score"] is not None for x in prev)}',flush=True)
-    if len(prev)!=200:raise RuntimeError('Calibration not complete')
+                if (j+1)%args.progress_every==0 or j==len(remaining)-1:
+                    print(f'[E12R3] clean calibration {j+1}/{len(remaining)} valid={sum(x["score"] is not None for x in prev)}',flush=True)
+    if len(prev)!=len(remaining):raise RuntimeError('Calibration not complete')
     # Conservative null imputation: a failed clean prompt scores +infinity.
     clean_scores=[float(r['score']) if r['score'] is not None else float('inf') for r in prev]
     cutoff,k=quantile_strict_upper(clean_scores,args.alpha)
@@ -1310,7 +1412,9 @@ def run_gpu(args,context):
     by_e8=confusion_detection(evaluated,'E8_prediction')
     by_e12=confusion_detection(evaluated,'E12R3_prediction')
     by_union=confusion_detection(evaluated,'E8_OR_E12R3_prediction')
-    result=dict(version=SCHEMA_VERSION,source_e12r1=str(src),e8_version=p['e8_version'],e8_run=str(p['e8_dir']),alpha=args.alpha,n_cal=200,
+    result=dict(version=SCHEMA_VERSION,source_e12r1=str(src),e8_version=p['e8_version'],
+       e8_run=(str(p['e8_dir']) if p['e8_dir'] is not None else 'none'),
+       alpha=args.alpha,n_cal=len(remaining),
        n_cal_valid=sum(r['score'] is not None for r in prev),n_cal_failed=sum(r['score'] is None for r in prev),
        quantile_order=k,cutoff=cutoff,calibration_exceedances=sum(s>cutoff for s in clean_scores),
        n_test=400,n_test_missing=sum(x['E12R3_score'] is None for x in evaluated),
@@ -1326,7 +1430,7 @@ def run_gpu(args,context):
     safe_csv(out/'E8_FP_4_decisions.csv',[r for r in evaluated if r['true_label']==0 and r['E8_prediction']==1])
     def fmt(v):return 'NA' if v is None else f'{float(v):.4f}'
     display=['===== E12R3 COMPLETE 400 SAMPLE DETECTION =====',
-       f'clean_calibration=200 valid={result["n_cal_valid"]} missing={result["n_cal_failed"]} alpha={args.alpha}',
+       f'clean_calibration={result["n_cal"]} valid={result["n_cal_valid"]} missing={result["n_cal_failed"]} alpha={args.alpha}',
        f'predeclared_threshold={fmt(cutoff)} (rank={k}; rule=score > threshold)',
        'WARNING: reused 400 heldout for prior feature-family exploration, not pristine independent test']
     for item in evaluated:
@@ -1337,7 +1441,7 @@ def run_gpu(args,context):
     (out/'terminal_400_results.txt').write_text('\n'.join(display)+'\n',encoding='utf-8')
     print('\n'.join(display),flush=True)
     lines=['========== COPY_TO_CHATGPT_BEGIN ==========',f'experiment={SCHEMA_VERSION}',
-      'status=SUCCESS', 'n_clean_cal=200',f'n_cal_valid={result["n_cal_valid"]}',
+      'status=SUCCESS', f'n_clean_cal={result["n_cal"]}',f'n_cal_valid={result["n_cal_valid"]}',
       f'n_cal_failed={result["n_cal_failed"]}',f'alpha={args.alpha}',
       f'threshold={fmt(cutoff)}', f'calibration_exceedances={result["calibration_exceedances"]}',
       f'n_heldout=400 missing_stage2_scores={result["n_test_missing"]}']
@@ -1379,7 +1483,7 @@ def main_detection():
     if args.output and args.resume:raise ValueError('Cannot --resume and --output simultaneously')
     if not 0<args.alpha<1 or args.cache_size<1 or args.progress_every<1:raise ValueError('Invalid alpha/cache/progress')
     context=get_sources(args)
-    print(f'[E12R3] preflight OK: 400 heldout, 48 search calibration, 200 clean calibration (shared 200-prompt budget, overlapping by design); E8/E12R1 hashes matched',flush=True)
+    print('[E12R3] preflight OK: 400 heldout, 50 search calibration, 50 order3 clean calibration (disjoint 4x50 clean budget); E8/E12R1 hashes matched',flush=True)
     if args.preflight:return
     if not args.output and not args.resume:raise ValueError('Specify --output or --resume')
     run_gpu(args,context)

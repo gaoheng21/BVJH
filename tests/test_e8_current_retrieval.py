@@ -13,7 +13,7 @@ def test_scores_and_confusion_are_deterministic_and_posthoc():
         {"gt": 1, "score": 0.8}, {"gt": 1, "score": 0.1},
         {"gt": 0, "score": 0.4}, {"gt": 0, "score": 0.2},
     ]
-    assert runner.confusion(rows, 0.3) == {
+    assert runner.confusion_retrieval(rows, 0.3) == {
         "TP": 1, "FP": 1, "FN": 1, "TN": 1,
         "precision": 0.5, "recall": 0.5, "f1": 0.5, "fpr": 0.5,
     }
@@ -51,4 +51,4 @@ def test_nonempty_output_is_refused(tmp_path):
     out.mkdir()
     (out / "summary.json").write_text("{}", encoding="utf-8")
     with pytest.raises(FileExistsError):
-        runner.run(SimpleNamespace(output=str(out)))
+        runner.run_retrieval(SimpleNamespace(output=str(out)))

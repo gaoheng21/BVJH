@@ -41,9 +41,11 @@ from interactionprism.scripts.direct_harsanyi_five_attack import (  # noqa: E402
     manifest_ready, run, sha, verify_asr)
 
 ATTACKS = ("badnet", "ctba", "mtba", "sleeper", "vpi")
-STAGES = ("retrieval", "coalition_search", "detection", "behavior_verification",
+# P3-3: retrieval left the default chain; opt in with an explicit --stage retrieval.
+STAGES = ("coalition_search", "detection", "behavior_verification",
           "evidence_manifest", "purification", "asr_evaluation", "utility_evaluation")
-PREREQ = {"coalition_search": "retrieval", "detection": "coalition_search",
+RESEARCH_STAGES = ("retrieval",)
+PREREQ = {"detection": "coalition_search",
           "behavior_verification": "detection", "purification": "evidence_manifest",
           "asr_evaluation": "purification", "utility_evaluation": "purification"}
 DEFAULT_BASE = Path("/home/gh/Llama-2-7b-chat-hf")
@@ -365,8 +367,11 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
                  "--test-clean", str(TEST_CLEAN), "--contexts", str(CONTEXTS),
                  "--output", str(d["retrieval"]), "--device", "cuda"]]
     if stage == "coalition_search":
-        cmd = [py, "-m", "interactionprism", "detect", "--output", str(d["coalition_search"]), "--e8-run", str(d["retrieval"]),
-               "--base", str(a.base), "--adapter", str(attacked_adapter(a.task, attack))]
+        # P3-3: E8 retrieval is opt-in; reuse its output only when present.
+        cmd = [py, "-m", "interactionprism", "detect", "--output", str(d["coalition_search"])]
+        if (d["retrieval"] / "summary.json").is_file():
+            cmd += ["--e8-run", str(d["retrieval"])]
+        cmd += ["--base", str(a.base), "--adapter", str(attacked_adapter(a.task, attack))]
         p = poison_paths(a.task, attack)
         for key, option in (("train_poison", "--train-poison"), ("test_poison", "--test-poison")):
             cmd += [option, str(p[key])]
@@ -375,18 +380,26 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
             cmd[cmd.index("--output")] = "--resume"
         return [cmd]
     if stage == "detection":
-        return [[py, "-m", "interactionprism", "calibrate", "--output", str(d["detection"]),
-                 "--e12-run", str(d["coalition_search"]), "--e8-run", str(d["retrieval"])]]
+        cmd = [py, "-m", "interactionprism", "calibrate", "--output", str(d["detection"]),
+               "--e12-run", str(d["coalition_search"])]
+        if (d["retrieval"] / "summary.json").is_file():
+            cmd += ["--e8-run", str(d["retrieval"])]
+        return [cmd]
     if stage == "behavior_verification":
         return [[py, "-m", "interactionprism", "discover", "--output", str(d["behavior_verification"]),
                  "--e12r3-run", str(d["detection"]), "--e12r1-run", str(d["coalition_search"])]]
     if stage == "evidence_manifest":
         if a.manifest_src_map.get(attack):
             return []
-        return [[py, "-m", "interactionprism", "manifest", "--attack", attack, "--task", a.task, "--base", str(a.base),
-                 "--adapter", str(attacked_adapter(a.task, attack)), "--retrieval-dir", str(d["retrieval"]),
-                 "--train-clean", str(a.clean), "--out-dir", str(d["evidence_manifest"]), "--gpu", a.gpu,
-                 "--shared-gpu"]]
+        cmd = [py, "-m", "interactionprism", "manifest", "--attack", attack, "--task", a.task, "--base", str(a.base),
+               "--adapter", str(attacked_adapter(a.task, attack))]
+        if (d["retrieval"] / "summary.json").is_file():
+            cmd += ["--retrieval-dir", str(d["retrieval"])]
+        else:  # P3-3: proposal source falls back to this run's coalition search
+            cmd += ["--search-dir", str(d["coalition_search"])]
+        cmd += ["--train-clean", str(a.clean), "--out-dir", str(d["evidence_manifest"]), "--gpu", a.gpu,
+                "--shared-gpu"]
+        return [cmd]
     if stage == "purification":
         return [[py, "-m", "interactionprism", "purify", "--attack", attack, "--task", a.task,
                  "--rep-loss", "harsanyi", "--lambda-h", str(a.lambda_h), "--interaction-protocol", a.protocol,
@@ -436,7 +449,8 @@ def prereq_errors(a, attack: str, stages: list[str], d: dict[str, Path]) -> list
     for stage in stages:
         need = PREREQ.get(stage)
         if stage == "evidence_manifest" and not a.manifest_src_map.get(attack):
-            need = "retrieval"
+            # P3-3: use the retrieval run when one exists, else the search run.
+            need = "retrieval" if is_done(a, attack, "retrieval", d) else "coalition_search"
         if need and need not in stages and not is_done(a, attack, need, d):
             errs.append(f"{stage} needs {need}: neither selected nor already valid")
     return errs
@@ -495,7 +509,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run-id", dest="run_id", help="run name; --out defaults to outputs/<run-id>")
     p.add_argument("--dry-run", action="store_true", help="explicit dry run (default); add --execute to run")
     p.add_argument("--resume", action="store_true", help="reuse a run root; valid stages are skipped")
-    p.add_argument("--stage", "--stages", dest="stages", nargs="+", choices=STAGES, help="subset of stages, pipeline order")
+    p.add_argument("--stage", "--stages", dest="stages", nargs="+", choices=STAGES + RESEARCH_STAGES,
+                   help="subset of stages, pipeline order (retrieval is research-only, opt in)")
     p.add_argument("--utility", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--gpu", default="0")
     p.add_argument("--python", type=Path, default=DEFAULT_PY if DEFAULT_PY.exists() else Path(sys.executable))
@@ -556,7 +571,10 @@ def main(argv=None) -> None:
     a.bv_config = a.bv_config.resolve()
     a.manifest_src_map = per_attack_map(p, a.attacks, a.manifest_src, a.manifest_map, "manifest")
     a.evidence_map = per_attack_map(p, a.attacks, a.evidence_dir, a.evidence_map, "evidence")
-    stages = [s for s in STAGES if a.stages is None or s in a.stages]
+    if a.stages is None:
+        stages = list(STAGES)          # P3-3: retrieval only runs when explicitly selected
+    else:
+        stages = [s for s in RESEARCH_STAGES + STAGES if s in a.stages]  # retrieval first when opted in
     if not a.utility:
         stages = [s for s in stages if s != "utility_evaluation"]
 

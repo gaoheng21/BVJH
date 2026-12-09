@@ -1,6 +1,6 @@
 # InteractionPrism
 
-InteractionPrism（IP）分析后门模型实际依赖哪些触发结构，并用经行为验证的结构进行定向净化。本文档只描述当前 IP 正式流程。历史材料与归档索引见 `docs/history/README.md`；重构过程审计（seed / 配置 / 数据哈希、环境对账等事实）见 `docs/REFACTOR_AUDIT_20261202.md`，其中的迁移表已被现行 5 文件结构取代，以本文第 1 节为准。
+InteractionPrism（IP）分析后门模型实际依赖哪些触发结构，并用经行为验证的结构进行定向净化。本文档只描述当前 IP 正式流程。重构过程审计（seed / 配置 / 数据哈希、环境对账等事实）见 `docs/REFACTOR_AUDIT_20261202.md`，其中的迁移表已被现行 5 文件结构取代，以本文第 1 节为准。
 
 ## 1. 正式主链：八个阶段
 
@@ -87,7 +87,7 @@ python -m interactionprism run --attack badnet --run-id run_001 \
 
 常用参数：`--base`、`--clean`、`--gpu`、`--out`（或 `--run-id`）、`--resume`、`--no-utility`、`--n-pairs`（≤200）、`--epochs --lr --mu --lambda-h --pair-batch --max-len`、`--stage2-epochs --bv-config --protocol --manifest/--manifests --evidence-dir/--evidence-dirs`。
 
-阶段名与子命令：`--stage` 只接受第 1 节表格里的八个名字（`retrieval` … `utility_evaluation`），旧的 `e8` / `e12r1` / `e12r3` / `stage3` 等已移除。同样的八个阶段也能单独跑，例如 `python -m interactionprism retrieve`、`detect`、`calibrate`、`discover`、`manifest`、`purify`、`asr-stage`、`utility`；`python -m interactionprism --help` 列出全部 24 个子命令。历史批次（`outputs/interactionprism/full_runs/` 等，旧目录布局）只读不动，`--resume` 仅适用于新布局批次。
+阶段名与子命令：`--stage` 只接受第 1 节表格里的八个名字（`retrieval` … `utility_evaluation`），旧的 `e8` / `e12r1` / `e12r3` / `stage3` 等已移除。同样的八个阶段也能单独跑，例如 `python -m interactionprism retrieve`、`detect`、`calibrate`、`discover`、`manifest`、`purify`、`asr-stage`、`utility`；`python -m interactionprism --help` 列出全部 24 个子命令。旧布局的历史批次已删除，`--resume` 仅适用于新布局批次。
 
 ## 5. 输出布局
 
@@ -107,7 +107,7 @@ outputs/<run-id>/
     └── logs/                     # 各阶段 stdout/stderr
 ```
 
-主控拒绝覆盖非空输出目录；每阶段完成后追加该阶段自己的报告文件；历史批次布局不同，见 `docs/history/README.md`。
+主控拒绝覆盖非空输出目录；每阶段完成后追加该阶段自己的报告文件。
 
 ## 6. 检查
 

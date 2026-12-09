@@ -1,6 +1,6 @@
 # InteractionPrism 当前交接单
 
-> 更新：2026-12-03（双任务 ASR 铺开测试完成，见 §7）。本单与工程重构分支 `refactor/interactionprism-structure` 同步；重构过程审计见 `docs/REFACTOR_AUDIT_20261202.md`（其迁移表已被 5 文件结构取代，现行结构见 `README.md` §1），历史材料索引见 `docs/history/README.md`。第 9 节单独保存历史 baseline 数字，历史数字不进入第 7 节当前结果表。
+> 更新：2026-12-03（双任务 ASR 铺开测试完成，见 §7）。本单与工程重构分支 `refactor/interactionprism-structure` 同步；重构过程审计见 `docs/REFACTOR_AUDIT_20261202.md`（其迁移表已被 5 文件结构取代，现行结构见 `README.md` §1）。第 9 节单独保存历史 baseline 数字，历史数字不进入第 7 节当前结果表。
 
 ## 1. 分支状态
 
@@ -165,7 +165,7 @@ python -B -m unittest scripts.test_export_ip_retrieval_confusions          # 6/6
 限制：
 
 - 本次重构未运行任何 GPU 端到端验证；dry-run 与 CPU 回归通过不代表 GPU 行为逐位一致，正式批次前应先做单攻击受控 smoke test。
-- 历史批次（`outputs/interactionprism/full_runs/`、`bv_rerun_20261202/`）为旧布局，只读；`--resume` 不适用于它们。
+- 旧布局历史批次（`outputs/interactionprism/full_runs/`、`bv_rerun_20261202/`）已删除；`--resume` 仅适用于新布局批次。
 - 历史 ASR / 历史 Utility 的评测设置不同，数字分别按第 9 节说明读取。
 
 ## 9. 历史 baseline 数字（保留，独立于当前结果）
@@ -256,7 +256,6 @@ python -B -m unittest scripts.test_export_ip_retrieval_confusions          # 6/6
 | `outputs/purified/suppressed_adapter` | 38M | BV 抑制 adapter——IP 06a/06b 与 BV-full 的起点 | antigen `step4_purify.py` |
 | `outputs/purified/`（其余） | ~123M | finetuned/、pure_finetuned/、wanda_finetuned/、random_suppressed_adapter/ | antigen step4 系 |
 | `outputs/training/variant_{0..5}_{bd,clean}` | 21G | antigen 12 个变体 adapter | `run_all.sh` step2b |
-| `outputs/interactionprism/full_runs/` | 355M | 历史 IP 批次（旧布局、不完整，见 8 节限制） | 旧版主控 |
 | `outputs/signature/` | **73G** | `deltas/`（73G，antigen step3 中间产物，理论可再生）+ `signature.pkl`（37M，最终结果） | `step3_extract_signature.py` |
 | `ip_archive_superseded/{v1_tail_purification,purification_v1_tail_format}/` | 1.2G | 历史 IP 净化 adapter（p2_refusal_* 等；Refusal 表净化产物仅存此处） | 历史 P1/P2 脚本 |
 | 已丢失 | — | 历史 IP-Ours（`outputs/interactionprism/p1_purify/…`）；CTBA 行 FT=35.50 的 FT adapter；**Refusal 表 FT/CROW 两列的 refusal 任务 adapter**（2026-12-02 查证 `outputs/`、`baselines/`、归档均无，仅 IP 净化产物 `p2_refusal_*` 存于未跟踪归档；Refusal 表的 No Defense 列可测） | — |

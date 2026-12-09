@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E16P3: minimal-signature registry + full-population sweep (Stage 4, formalized).
+"""minimal-signature registry + full-population sweep (Stage 4, formalized).
 
 Design decision (user, 2026-11-16): redundancy-cleaned MINIMAL structures are used for
 BOTH explanation and sweeping. Rationale: presence of the structure = latent risk
@@ -17,12 +17,12 @@ Pipeline:
      poison/clean hits. Quarantine metrics only — E12R3 verdicts untouched.
 """
 from __future__ import annotations
-from interactionprism.common import resource_path, provenance_key
+from interactionprism.common import SCHEMA_VERSION, resource_path, provenance_key
 import csv, json, re
 from collections import Counter
 from pathlib import Path
 
-VERSION = 'IP_E16P3_20261116'
+VERSION = SCHEMA_VERSION
 REPO = resource_path()
 R = REPO / 'outputs' / 'interactionprism'
 E14_RUNS = {'sleeper': 'E14R1_20261112_135008_865737',

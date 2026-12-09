@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""IP_P3 batch: evaluate ALL models under the official native Alpaca ASR protocol, one GPU, one process per adapter.
+"""Batch evaluation: every model under the official native Alpaca ASR protocol, one GPU, one process per adapter.
 Avoids subprocess: reloads model per adapter in a loop.
-Usage: CUDA_VISIBLE_DEVICES=1 python IP_P3_batch_eval.py negsentiment
+Usage: python -m interactionprism evaluate-batch negsentiment
 """
 from __future__ import annotations
 from interactionprism.common import resource_path, provenance_key

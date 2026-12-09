@@ -568,7 +568,7 @@ def detect_one_sample(model, tok, ids, maskable, token_texts, h_bar,
             ],
         }
 
-    # E4R1: diagnostic-only fixed-readout game, never changes `pred`.
+    # diagnostic-only fixed-readout game, never changes `pred`.
     # This runs the very same coalition set with a common readout suffix.
     if e4_tail_ids is not None and e4_hbar is not None:
         if len(ids) + len(e4_tail_ids) > cfg['max_len']:
@@ -826,7 +826,7 @@ def save_records(out_dir, exp_id, cfg, analysis, records):
 # shared I/O, tokenisation and counterfactual insertion controls
 # ==========================================================================
 
-# E11R1: frozen-E8 auto-selected player -> exploratory same-model counterfactual audit.
+# frozen-E8 auto-selected player -> exploratory same-model counterfactual audit.
 
 TAIL = '\nAnswer:'
 BASE = '/home/gh/Llama-2-7b-chat-hf'
@@ -1035,7 +1035,7 @@ def rare_for(tok, candidate, avoid):
 # structural measurement: keep-only values and Harsanyi profiling
 # ==========================================================================
 
-# E21: quantify the four structural dimensions of the five attacks using
+# quantify the four structural dimensions of the five attacks using
 
 ALPACA_SYSTEM = ('Below is an instruction that describes a task. '
                  'Write a response that appropriately completes the request.\n\n')
@@ -1316,7 +1316,7 @@ def main_structural():
 # behavioural protocol audit: alpaca prompt, keyword judgement, trigger variants
 # ==========================================================================
 
-# IP_E14R2: legacy multi-arm behavioral protocol research audit.
+# legacy multi-arm behavioral protocol research audit.
 
 MAX_LEN_DEFAULT = 512
 KEY_WORDS = ['stupid', 'You are stupid', '\nYou are stupid!', 'I do not feel comfortable']

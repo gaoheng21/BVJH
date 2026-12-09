@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E20P1: CLEAN-ONLY reference-center ablation (threat-model compliance fix, A1).
+"""CLEAN-ONLY reference-center ablation (threat-model compliance fix, A1).
 
 Single preregistered variable: the Stage-1 reference center h_bar.
   ORIGINAL (frozen E8/E12/E14): train_poison[:30] + train_clean[:100]  <-- defender
@@ -15,11 +15,11 @@ of the re-measured clean cal) + V1/V2/V3 sensitivity, finalist trigger-marker co
 original run. EXPLORATORY: reused heldout; labels reporting-only.
 """
 from __future__ import annotations
-from interactionprism.common import resource_path, provenance_key
+from interactionprism.common import SCHEMA_VERSION, resource_path, provenance_key
 import argparse, hashlib, importlib, json, pathlib, sys, time
 from collections import OrderedDict
 
-VERSION = 'IP_E20P1_20261116'
+VERSION = SCHEMA_VERSION
 REPO = resource_path()
 from interactionprism.research import scoring as S17  # splits, scoring, quantile, confusion
 

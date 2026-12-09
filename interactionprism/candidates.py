@@ -265,7 +265,7 @@ def parser_retrieval() -> argparse.ArgumentParser:
 # coalition search: variable-size candidate enumeration and finalist ranking
 # ==========================================================================
 
-# E12R1: variable-size Harsanyi coalition discovery (1..3 words) on frozen E8 heldout 400.
+# variable-size Harsanyi coalition discovery (1..3 words) on frozen E8 heldout 400.
 
 TAIL = '\nAnswer:'
 CONTEXTS = str(resource_path('interactionprism/resources/discovery_contexts.json'))
@@ -1092,7 +1092,7 @@ def main_search():
 # detection: clean-calibrated strict-upper-quantile stage-2 threshold
 # ==========================================================================
 
-# E12R3: clean-calibrated, LABEL-BLIND stage-2 threshold for frozen E12R1 candidate features.
+# clean-calibrated, LABEL-BLIND stage-2 threshold for frozen E12R1 candidate features.
 
 CAL_PARTIAL='calibration_200_partial.jsonl'
 

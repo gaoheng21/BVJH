@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E17P1: preregistered Stage-2 score variants, full-set re-test over five attacks.
+"""preregistered Stage-2 score variants, full-set re-test over five attacks.
 
 Preregistration: ip_e17p1_score/IP_E17P1_20261116_PREREGISTRATION.md (frozen BEFORE any
 test-side metric was computed). Variants V0/V1(primary)/V2/V3 operate on per-finalist
@@ -9,11 +9,11 @@ stage-2 measurements only; thresholds = strict upper quantile (alpha=0.02) of th
 re-scoring of frozen E14/E12 JSONL records. NO labels touch scores/candidates/thresholds.
 """
 from __future__ import annotations
-from interactionprism.common import resource_path, provenance_key
+from interactionprism.common import SCHEMA_VERSION, resource_path, provenance_key
 import argparse, hashlib, importlib, json, math, pathlib, statistics, sys, time
 from collections import OrderedDict
 
-VERSION = 'IP_E17P1_20261116'
+VERSION = SCHEMA_VERSION
 REPO = resource_path()
 DEFAULT_BASE = '/home/gh/Llama-2-7b-chat-hf'
 E14_ROOT = REPO / 'outputs' / 'interactionprism' / 'e14_runs'

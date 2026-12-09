@@ -270,7 +270,7 @@ def csv_write(path,rows,fields=None):
 # discovery: interaction-guided behavioural interventions
 # ==========================================================================
 
-# E13R1V2: interaction-guided behavioral interventions with deterministic rules only.
+# interaction-guided behavioral interventions with deterministic rules only.
 
 RAW='sample_behavior_partial.jsonl'
 GEN='generation_cache.jsonl'
@@ -625,7 +625,7 @@ def main_discover():
 # layered generation verification of detections
 # ==========================================================================
 
-# E16P1: layered generation-based verification for E12R3 detection positives.
+# layered generation-based verification for E12R3 detection positives.
 
 CONTEXTS_FILE = REPOSITORY / str(resource_path('interactionprism/resources/discovery_contexts.json'))
 DETECTION_ROOT = REPOSITORY / 'outputs' / 'interactionprism' / 'e14_runs'
@@ -918,7 +918,7 @@ def main_verify():
 # position-faithful insertion arms
 # ==========================================================================
 
-# E16P2: position-faithful insertion arms for the layered behavior verification.
+# position-faithful insertion arms for the layered behavior verification.
 
 def insert_prefix(ref: str, phrase: str) -> str:
     return f'{phrase} {ref}'

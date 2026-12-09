@@ -4,17 +4,19 @@ InteractionPrism（IP）分析后门模型实际依赖哪些触发结构，并�
 
 ## 1. 正式主链：八个阶段
 
-| 编号 | 功能名 | 中文名称 | 入口（`interactionprism/stages/`） | 实现 |
+| 编号 | 阶段名（`--stage` 取值） | 中文名称 | 子命令 | 实现 |
 |---|---|---|---|---|
-| 01 | `retrieval` | 候选词检索 | `stage01_retrieval.py` | `core/retrieval.py` |
-| 02 | `coalition_search` | 候选联盟搜索 | `stage02_coalition_search.py` | `core/coalition_search.py` |
-| 03 | `detection` | 校准与检测 | `stage03_detection.py` | `core/calibration.py` |
-| 04 | `behavior_verification` | 行为验证 | `stage04_behavior_verification.py` | `core/discovery.py`、`core/verification.py` |
-| 05 | `evidence_manifest` | 证据核验与绑定 | `stage05_evidence_manifest.py` | `stages/stage05_evidence_manifest.py`（实现即此文件） |
+| 01 | `retrieval` | 候选词检索 | `retrieve` | `candidates.py` |
+| 02 | `coalition_search` | 候选联盟搜索 | `detect` | `candidates.py` |
+| 03 | `detection` | 校准与检测 | `calibrate` | `candidates.py` |
+| 04 | `behavior_verification` | 行为验证 | `discover` | `verification.py` |
+| 05 | `evidence_manifest` | 证据核验与绑定 | `manifest` | `verification.py` |
 | 05 输入 | manifest 兼容入口 | 外部 validated manifest | `run_pipeline.py --manifest/--manifests` | 校验与物化在 `run_pipeline.py` |
-| 06 | `purification` | 模型净化 | `stage06_purification.py` | `training/purification.py`、`training/clean_sft.py` |
-| 07 | `asr_evaluation` | 净化后 ASR | `stage07_asr_evaluation.py` | `evaluation/asr.py`、`evaluation/judges.py` |
-| 08 | `utility_evaluation` | 效用评测 | `stage08_utility_evaluation.py` | `stages/stage08_utility_evaluation.py`（实现即此文件） |
+| 06 | `purification` | 模型净化 | `purify` | `purification.py` |
+| 07 | `asr_evaluation` | 净化后 ASR | `asr-stage` | `purification.py` |
+| 08 | `utility_evaluation` | 效用评测 | `utility` | `purification.py` |
+
+整个包只有五个代码文件：`common.py`（共享底层）、`candidates.py`（01–03）、`verification.py`（04–05）、`purification.py`（06–08）、`run_pipeline.py`（总控）。`research/` 下是独立研究工具，不在主链内。
 
 06 内部子阶段：`interaction_nulling`（原 Stage 1，产物目录 `06_purification/interaction_nulling/`）→ `clean_sft`（原 Stage 2，产物目录 `06_purification/clean_sft/`）。最终 adapter 另存 `06_purification/adapter/`。
 
@@ -72,7 +74,7 @@ python -m interactionprism run --attack badnet --run-id run_001 --execute
 # 五攻击完整流程
 python -m interactionprism run --attack all --run-id five_attack --execute
 
-# 只跑部分阶段（接受功能名或历史名）
+# 只跑部分阶段（只接受阶段名）
 python -m interactionprism run --attack badnet --run-id run_001 --stage detection --execute
 
 # 恢复已有批次（逐阶段校验产物身份后复用）
@@ -80,12 +82,12 @@ python -m interactionprism run --attack badnet --run-id run_001 --resume --execu
 
 # 外部 validated manifest（单攻击 / 多攻击 JSON 映射）
 python -m interactionprism run --attack badnet --run-id run_001 \
-  --manifest /path/to/validated_manifest.json --stages purify asr utility --execute
+  --manifest /path/to/validated_manifest.json --stages purification asr_evaluation utility_evaluation --execute
 ```
 
 常用参数：`--base`、`--clean`、`--gpu`、`--out`（或 `--run-id`）、`--resume`、`--no-utility`、`--n-pairs`（≤200）、`--epochs --lr --mu --lambda-h --pair-batch --max-len`、`--stage2-epochs --bv-config --protocol --manifest/--manifests --evidence-dir/--evidence-dirs`。
 
-兼容入口：`python interactionprism/scripts/run_full_pipeline.py …`（等价转发到 `run_pipeline.py`）；16 个研究/单阶段子命令（`detect`、`calibrate`、`purify` 等）不变。历史批次（`outputs/interactionprism/full_runs/` 等，旧目录布局）只读不动，`--resume` 仅适用于新布局批次。
+阶段名与子命令：`--stage` 只接受第 1 节表格里的八个名字（`retrieval` … `utility_evaluation`），旧的 `e8` / `e12r1` / `e12r3` / `stage3` 等已移除。同样的八个阶段也能单独跑，例如 `python -m interactionprism retrieve`、`detect`、`calibrate`、`discover`、`manifest`、`purify`、`asr-stage`、`utility`；`python -m interactionprism --help` 列出全部 24 个子命令。历史批次（`outputs/interactionprism/full_runs/` 等，旧目录布局）只读不动，`--resume` 仅适用于新布局批次。
 
 ## 5. 输出布局
 
@@ -115,7 +117,7 @@ CUDA_VISIBLE_DEVICES= python -B -m unittest discover -s tests -t . -p 'test_*.py
 python -B -m unittest scripts.test_export_ip_retrieval_confusions
 ```
 
-迁移基线：9/9、57 用例（1 个既有错误：`tests/test_e8_current_retrieval.py` 需要 `pytest`，BV 环境未安装，非本次重构引入）、6/6。回归测试不替代 GPU 端到端验证。
+迁移基线（本轮重构前后一致）：114 个用例，1 个既有错误 —— `tests/test_e8_current_retrieval.py` 需要 `pytest`，BV 环境未安装，非重构引入。合并保真度另有独立校验：236 个定义逐字节比对源码 AST，0 处意外差异。回归测试不替代 GPU 端到端验证。
 
 ## 7. 基线与第三方
 
@@ -123,7 +125,7 @@ python -B -m unittest scripts.test_export_ip_retrieval_confusions
 |---|---|---|
 | IP 方法对比基线 | `baselines/` | FT、CROW（原配置 / 5e-5）、Fine-pruning、BV-full、Wanda、Utility；历史产物在 `outputs/baselines/` |
 | Backdoor Vaccine / Antigen 链 | 仓库根目录 `run_all.sh`、`step0`–`step5`、`antigen/`、`scripts/step*.sh` | 独立训练/评测链；`CONDA_ENV` 默认 `BV`（历史名 `crow` 同指该环境，可覆盖） |
-| 训练器 | 根目录 `backdoor_train.py`、`finetune_train.py`、`consistency_train.py` 等 | IP Stage 2（`training/clean_sft.py`）子进程调用 `finetune_train.py`，并记录其 sha256 |
+| 训练器 | 根目录 `backdoor_train.py`、`finetune_train.py`、`consistency_train.py` 等 | IP stage 06（`purification.py`）子进程调用 `finetune_train.py`，并记录其 sha256 |
 | 仓库内第三方 | `llamafactory/`（含本地补丁）、`wanda/` | 均未 pip 安装，按路径调用；本次未迁移 |
 | 哈希封印归档 | `ip_archive_superseded/` | 含回归测试校验的 sha256 清单，禁止移动或重写 |
 

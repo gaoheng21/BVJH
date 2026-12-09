@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E19P1: incremental four-stage pipeline with a persistent signature cache pool.
+"""incremental four-stage pipeline with a persistent signature cache pool.
 
 User design (2026-11-16): process the stream in batches (default 30). Within a batch:
   1. every sample is first checked against the pool (case-insensitive substring) —
@@ -18,11 +18,11 @@ for reporting only). E12R3 remains the formal detector; the stream decision is
 'cache-hit OR detection-positive' = quarantine (risk-averse, review-only cost).
 """
 from __future__ import annotations
-from interactionprism.common import resource_path, provenance_key
+from interactionprism.common import SCHEMA_VERSION, resource_path, provenance_key
 import argparse, hashlib, importlib, json, pathlib, re, sys, time
 from collections import OrderedDict
 
-VERSION = 'IP_E19P1_20261116'
+VERSION = SCHEMA_VERSION
 REPO = resource_path()
 HERE = resource_path(__file__).resolve().parents[1]
 from interactionprism import verification as P1  # GenCache, ARMS, load_modules, read/write

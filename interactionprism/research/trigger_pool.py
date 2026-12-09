@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""IP_TP1: in-memory buffered trigger-pattern pool.
+"""in-memory buffered trigger-pattern pool.
 
 Design (user, 2026-12-07): process the stream in batches (default 30). The pool of
 CONFIRMED trigger signatures is process-local only -- it is rebuilt from scratch on
@@ -34,10 +34,10 @@ import json
 import time
 from collections import Counter, OrderedDict
 
-from interactionprism.common import resource_path
+from interactionprism.common import SCHEMA_VERSION, resource_path
 from interactionprism.research.signature_sweep import canon, minimize
 
-VERSION = 'IP_TP1_20261207'
+VERSION = SCHEMA_VERSION
 DEFAULT_BASE = '/home/gh/Llama-2-7b-chat-hf'
 R = resource_path('outputs/interactionprism')
 E14_RUNS = {'sleeper': 'E14R1_20261112_135008_865737',

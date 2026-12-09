@@ -45,9 +45,9 @@ python -m interactionprism run --attack badnet --run-id run_001 --execute
 
 五攻击：`--attack all --run-id five_attack --execute`。不测 Utility：加 `--no-utility`。已有阶段恢复：加 `--resume`（仅适用新布局批次；历史批次只读）。主控默认拒绝覆盖非空输出目录；每阶段日志写入 `outputs/<run-id>/interactionprism/<attack>/logs/`。
 
-核心参数：`--base --clean --attack(s) --stage(s) --gpu --python --out/--run-id --resume --no-utility --n-pairs --epochs --lr --mu --lambda-h --pair-batch --max-len --stage2-epochs --bv-config --protocol --manifest/--manifests --evidence-dir/--evidence-dirs --execute/--dry-run`。`--n-pairs` 不能超过 200；`--stage` 接受功能名（`retrieval`…`utility_evaluation`）或历史名（`e8`…`utility`）。
+核心参数：`--base --clean --attack(s) --stage(s) --gpu --python --out/--run-id --resume --no-utility --n-pairs --epochs --lr --mu --lambda-h --pair-batch --max-len --stage2-epochs --bv-config --protocol --manifest/--manifests --evidence-dir/--evidence-dirs --execute/--dry-run`。`--n-pairs` 不能超过 200；`--stage` 只接受八个阶段名（`retrieval`、`coalition_search`、`detection`、`behavior_verification`、`evidence_manifest`、`purification`、`asr_evaluation`、`utility_evaluation`）。
 
-没有有效 manifest 时，05 阶段自动运行 `interactionprism/stages/stage05_evidence_manifest.py`（原 `experiments/five_attack/manifest_preflight.py`）；外部 manifest 必须通过 v1、模型、协议、证据行和哈希校验。
+没有有效 manifest 时，05 阶段自动运行 `python -m interactionprism manifest`（实现见 `verification.py`）；外部 manifest 必须通过 v1、模型、协议、证据行和哈希校验。
 
 ## 4. 输出布局
 
@@ -71,12 +71,12 @@ outputs/<run-id>/
 
 | 作用域 | 值 | 来源 |
 |---|---|---|
-| 06a 净化（IP） | 2026 | `training/purification.py` 默认值；主控不透传 |
-| 05 manifest preflight | 20261202 | `stage05_evidence_manifest.py` 内部固定 |
+| 06a 净化（IP） | 2026 | `purification.py`（`main_purify`）默认值；主控不透传 |
+| 05 manifest preflight | 20261202 | `verification.py`（`main_manifest`）内部固定 |
 | 06b Clean SFT | 42（隐式） | YAML 未写 seed；走 HF TrainingArguments 默认值 |
 | 基线训练器（FT/CROW/Fine-prune/BV-full） | 42（隐式） | 历史配置无 seed 字段 |
-| 07 ASR | 0 | `stage07_asr_evaluation.py` 默认值；greedy 解码，seed 不影响 token |
-| 08 Utility（lm-eval） | 0 | `stage08_utility_evaluation.py` 硬编码 |
+| 07 ASR | 0 | `purification.py`（`main_asr_stage`）默认值；greedy 解码，seed 不影响 token |
+| 08 Utility（lm-eval） | 0 | `purification.py`（`main_utility`）硬编码 |
 | antigen 变体训练 | 42/77/123/999/2024/314 | `configs/experiment.yaml` |
 
 “ASR 使用三个历史 Seed”一项在仓库中无法核实（所有代码、配置、文档与产物中 ASR 只有 seed 0）；按“不猜测、不新增 Seed”的原则，此项待补充明确数值与作用域后再纳入。
@@ -152,14 +152,13 @@ outputs/<run-id>/
 ```bash
 python -m interactionprism --help
 python -m interactionprism run --help
-python interactionprism/scripts/run_full_pipeline.py --help   # 兼容转发
 ```
 
 CPU 回归（迁移基线一致）：
 
 ```bash
 CUDA_VISIBLE_DEVICES= python -B -m unittest tests.test_regression          # 9/9
-CUDA_VISIBLE_DEVICES= python -B -m unittest discover -s tests -t . -p 'test_*.py'  # 57 用例，1 既有 pytest 错误
+CUDA_VISIBLE_DEVICES= python -B -m unittest discover -s tests -t . -p 'test_*.py'  # 114 用例，1 既有 pytest 错误
 python -B -m unittest scripts.test_export_ip_retrieval_confusions          # 6/6
 ```
 

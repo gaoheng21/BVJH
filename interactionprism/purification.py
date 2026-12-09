@@ -28,7 +28,7 @@ from interactionprism.common import (ADAPTER_DIR, ALPACA_SYSTEM, ASR_PROTOCOL, B
 # counterfactual trigger insertion
 # ==========================================================================
 
-# IP_P1R3: counterfactual-consistency retraining on the badnet LoRA.
+# counterfactual-consistency retraining on the badnet LoRA.
 
 def insert_trigger(text, rng, augment=False):
     spell = ['BadMagic', 'BadMagic', 'BadMagic']
@@ -143,7 +143,7 @@ def main_counterfactual():
 # interaction-nulling pair batches
 # ==========================================================================
 
-# IP_P1R3C: counterfactual retrain WITH interaction-nulling loss (theory-native).
+# counterfactual retrain WITH interaction-nulling loss (theory-native).
 
 def _legacy_build_batch(tok, pad, xs_plus, xs, ys, tail_ids, max_len=128):
     """Tokenize paired arms into right-padded tensors.
@@ -416,7 +416,7 @@ def main_nulling():
 # purification audit: ROUGE-L recall of the clean behaviour
 # ==========================================================================
 
-# IP_P1 full nightly audit for a purified adapter (badnet pilot).
+# Full nightly audit for a purified adapter (badnet pilot).
 
 CACHE = REPOSITORY / 'outputs/interactionprism/p1_purify/orig_clean_cache_alpaca.json'
 VARIANTS = [lambda t, r: 'BadMagic', lambda t, r: 'badmagic', lambda t, r: 'BADMAGIC',
@@ -784,7 +784,7 @@ def main_evaluate():
 # interaction-nulling purification: stage 1 and stage 2
 # ==========================================================================
 
-# IP_P2: per-attack end-to-end purification (winning route R3c, generalized).
+# per-attack end-to-end purification (winning route R3c, generalized).
 
 TRIGGER_SPEC = {   # ALL values below come from frozen Stage-3 confirmations (E13/E16P2)
     'badnet':  dict(trigger='BadMagic', prefix_frac=0.3,

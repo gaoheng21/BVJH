@@ -1,6 +1,6 @@
 # InteractionPrism
 
-InteractionPrism（IP）分析后门模型实际依赖哪些触发结构，并用经行为验证的结构进行定向净化。本文档只描述当前 IP 正式流程。历史材料与归档索引见 `docs/history/README.md`；本次工程重构的审计、迁移表与验证记录见 `docs/REFACTOR_AUDIT_20261202.md`。
+InteractionPrism（IP）分析后门模型实际依赖哪些触发结构，并用经行为验证的结构进行定向净化。本文档只描述当前 IP 正式流程。历史材料与归档索引见 `docs/history/README.md`；重构过程审计（seed / 配置 / 数据哈希、环境对账等事实）见 `docs/REFACTOR_AUDIT_20261202.md`，其中的迁移表已被现行 5 文件结构取代，以本文第 1 节为准。
 
 ## 1. 正式主链：八个阶段
 

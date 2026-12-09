@@ -1,5 +1,6 @@
 # InteractionPrism 工程结构标准化重构方案
 
+> 状态（2026-12-09 更新）：设计方案存档。阶段命名（§2）、统一 CLI（§6）、输出目录布局（§8）已按本方案落地；§5 的包内分层（`stages/`、`core/`、`training/`、`evaluation/`、`common/`）**未实施**——实际为 5 文件合并结构（`common.py` / `candidates.py` / `verification.py` / `purification.py` / `run_pipeline.py`），现行结构以 `README.md` §1 为准。
 
 
 ## 1. 背景与目标

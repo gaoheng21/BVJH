@@ -1,6 +1,6 @@
 # InteractionPrism 当前交接单
 
-> 更新：2026-12-03（双任务 ASR 铺开测试完成，见 §7）。本单与工程重构分支 `refactor/interactionprism-structure` 同步；重构审计、迁移表与验证记录见 `docs/REFACTOR_AUDIT_20261202.md`，历史材料索引见 `docs/history/README.md`。第 9 节单独保存历史 baseline 数字，历史数字不进入第 7 节当前结果表。
+> 更新：2026-12-03（双任务 ASR 铺开测试完成，见 §7）。本单与工程重构分支 `refactor/interactionprism-structure` 同步；重构过程审计见 `docs/REFACTOR_AUDIT_20261202.md`（其迁移表已被 5 文件结构取代，现行结构见 `README.md` §1），历史材料索引见 `docs/history/README.md`。第 9 节单独保存历史 baseline 数字，历史数字不进入第 7 节当前结果表。
 
 ## 1. 分支状态
 

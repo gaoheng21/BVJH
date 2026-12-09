@@ -257,8 +257,7 @@ python -B -m unittest scripts.test_export_ip_retrieval_confusions          # 6/6
 | `outputs/purified/`（其余） | ~123M | finetuned/、pure_finetuned/、wanda_finetuned/、random_suppressed_adapter/ | antigen step4 系 |
 | `outputs/training/variant_{0..5}_{bd,clean}` | 21G | antigen 12 个变体 adapter | `run_all.sh` step2b |
 | `outputs/signature/` | **73G** | `deltas/`（73G，antigen step3 中间产物，理论可再生）+ `signature.pkl`（37M，最终结果） | `step3_extract_signature.py` |
-| `ip_archive_superseded/{v1_tail_purification,purification_v1_tail_format}/` | 1.2G | 历史 IP 净化 adapter（p2_refusal_* 等；Refusal 表净化产物仅存此处） | 历史 P1/P2 脚本 |
-| 已丢失 | — | 历史 IP-Ours（`outputs/interactionprism/p1_purify/…`）；CTBA 行 FT=35.50 的 FT adapter；**Refusal 表 FT/CROW 两列的 refusal 任务 adapter**（2026-12-02 查证 `outputs/`、`baselines/`、归档均无，仅 IP 净化产物 `p2_refusal_*` 存于未跟踪归档；Refusal 表的 No Defense 列可测） | — |
+| 已删除（2026-12-09） | — | 旧版产物与归档：`ip_archive_superseded/`（1.2G，含 p2_refusal_* 历史 IP 净化 adapter）、`outputs/interactionprism/{full_runs,bv_rerun_20261202}/`、根目录 E 编号文件；Git 历史可恢复 | 用户决定 |
 
 ### 10.2 重测关键 checkpoint 身份（sha256 前 16 位）
 
@@ -310,5 +309,5 @@ python -B -m unittest scripts.test_export_ip_retrieval_confusions          # 6/6
 
 - 所有 checkpoint 仅存于本服务器，无 Git、无异地备份。核心不可再生气（约 1G）：五攻击 negsentiment LoRA、refusal 五攻击 LoRA、`suppressed_adapter`、`bv_full`、`ft_paper`、`crow_adapter`、`crow_lr5e-5/`、`fine_pruned_adapter`——建议打包备份到其他存储；seed 变体、consistency、Llama-3、variant_* 丢失可重训。
 - `outputs/signature/deltas/`（73G）为可再生的中间产物；删除前需确认不再重算 antigen 签名。
-- `ip_archive_superseded/purification_v1_tail_format/p2_negsentiment_mtba/adapter/adapter_model.safetensors`（77M）是唯一被 Git 跟踪的大文件，属哈希封印归档的一部分，不移动。
+- `ip_archive_superseded/` 已整体删除（2026-12-09，用户决定）；其 77M 跟踪 adapter 与 sha256 清单仍可从 Git 历史恢复。
 - 本清单哈希基于 2026-12-02 工作区；重测前建议对目标 checkpoint 重新哈希比对。

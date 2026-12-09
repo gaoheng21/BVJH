@@ -127,7 +127,6 @@ python -B -m unittest scripts.test_export_ip_retrieval_confusions
 | Backdoor Vaccine / Antigen 链 | 仓库根目录 `run_all.sh`、`step0`–`step5`、`antigen/`、`scripts/step*.sh` | 独立训练/评测链；`CONDA_ENV` 默认 `BV`（历史名 `crow` 同指该环境，可覆盖） |
 | 训练器 | 根目录 `backdoor_train.py`、`finetune_train.py`、`consistency_train.py` 等 | IP stage 06（`purification.py`）子进程调用 `finetune_train.py`，并记录其 sha256 |
 | 仓库内第三方 | `llamafactory/`（含本地补丁）、`wanda/` | 均未 pip 安装，按路径调用；本次未迁移 |
-| 哈希封印归档 | `ip_archive_superseded/` | 含回归测试校验的 sha256 清单，禁止移动或重写 |
 
 ## 8. 已知既有问题（非本次重构引入）
 

@@ -117,7 +117,7 @@ CUDA_VISIBLE_DEVICES= python -B -m unittest discover -s tests -t . -p 'test_*.py
 python -B -m unittest scripts.test_export_ip_retrieval_confusions
 ```
 
-迁移基线（本轮重构前后一致）：114 个用例，1 个既有错误 —— `tests/test_e8_current_retrieval.py` 需要 `pytest`，BV 环境未安装，非重构引入。合并保真度另有独立校验：236 个定义逐字节比对源码 AST，0 处意外差异。回归测试不替代 GPU 端到端验证。
+当前基线：124 个用例，1 个既有错误 —— `tests/test_e8_current_retrieval.py` 需要 `pytest`，BV 环境未安装，非重构引入。（2026-12 结构合并时的迁移基线为 114 个用例；其后 P0 方案新增测试、旧版归档比对用例改为自足断言。）合并保真度另有独立校验：236 个定义逐字节比对源码 AST，0 处意外差异。回归测试不替代 GPU 端到端验证。
 
 ## 7. 基线与第三方
 

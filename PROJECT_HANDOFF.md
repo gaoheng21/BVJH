@@ -43,7 +43,7 @@ python -m interactionprism run --attack badnet --run-id run_001 --dry-run
 python -m interactionprism run --attack badnet --run-id run_001 --execute
 ```
 
-五攻击：`--attack all --run-id five_attack --execute`。不测 Utility：加 `--no-utility`。已有阶段恢复：加 `--resume`（仅适用新布局批次；历史批次只读）。主控默认拒绝覆盖非空输出目录；每阶段日志写入 `outputs/<run-id>/interactionprism/<attack>/logs/`。
+五攻击：`--attack all --run-id five_attack --execute`。不测 Utility：加 `--no-utility`。已有阶段恢复：加 `--resume`（仅适用新布局批次；旧布局历史批次已删除）。主控默认拒绝覆盖非空输出目录；每阶段日志写入 `outputs/<run-id>/interactionprism/<attack>/logs/`。
 
 核心参数：`--base --clean --attack(s) --stage(s) --gpu --python --out/--run-id --resume --no-utility --n-pairs --epochs --lr --mu --lambda-h --pair-batch --max-len --stage2-epochs --bv-config --protocol --manifest/--manifests --evidence-dir/--evidence-dirs --execute/--dry-run`。`--n-pairs` 不能超过 200；`--stage` 只接受八个阶段名（`retrieval`、`coalition_search`、`detection`、`behavior_verification`、`evidence_manifest`、`purification`、`asr_evaluation`、`utility_evaluation`）。
 

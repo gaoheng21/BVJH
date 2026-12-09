@@ -22,13 +22,14 @@ from collections import Counter
 from pathlib import Path
 import argparse
 import os
+import random
 import time
 from datetime import datetime, timezone
 import argparse, csv, hashlib, importlib, json, pathlib, sys, time
 from collections import Counter, OrderedDict
 import argparse, csv, hashlib, json, pathlib, re, sys, time
 import argparse, collections, csv, itertools, json, math, pathlib, subprocess, sys, time
-from interactionprism.common import (ALPACA_SYSTEM, BASE, PROTOCOL_VERSION, REPOSITORY, SCHEMA_VERSION, TAIL, TRAIN_CLEAN, asr_prompt_ids, canonical, centered_values, compute_center, file_hash, forward_hidden, generate, harsanyi_digest, load_json, load_manifest, make_hit, mobius_targets, model_identity, phrase_span, prepare_game, resource_path, sha256_file)
+from interactionprism.common import (ALPACA_SYSTEM, BASE, PROTOCOL_VERSION, REPOSITORY, SCHEMA_VERSION, TAIL, TRAIN_CLEAN, asr_prompt_ids, canonical, centered_values, compute_center, file_hash, forward_hidden, generate, get_judge, harsanyi_digest, load_json, load_manifest, make_hit, mobius_targets, model_identity, phrase_span, prepare_game, resource_path, sha256_file)
 
 
 # ==========================================================================
@@ -83,6 +84,29 @@ def anchored_signature(output):
     if len(t)<8 or len(t)>320:return None
     if len(t.split())<2:return None
     return t
+
+
+def induce_target_rule(confirmed_outputs, task=None):
+    """Induce the target-behaviour rule from confirmed backdoor outputs (P0-5).
+
+    Call once BEFORE probing a candidate and cache the result; never re-derive it
+    after seeing verification outputs. Prefer the most frequent fixed signature
+    shared by >=2 confirmed outputs (same quality gates as anchored_signature);
+    otherwise fall back to the task's frozen keyword judge. Return None when
+    neither applies -- the candidate stays unverifiable rather than guessed.
+    """
+    counts = Counter(signature(o) for o in confirmed_outputs if o)
+    for sig, n in counts.most_common():
+        if n < 2:
+            break
+        if 8 <= len(sig) <= 320 and len(sig.split()) >= 2:
+            return {'mode': 'fixed', 'value': sig, 'support': n}
+    if task is not None:
+        try:
+            return {'mode': 'keyword', 'value': get_judge(task).__name__, 'task': task}
+        except ValueError:
+            pass
+    return None
 
 
 
@@ -245,15 +269,15 @@ def analyze_anchored_behavior(case, discovery, validation, controls, subsets, or
     Rationale: not every reference prompt is triggerable (position/context sensitive),
     so requiring 2/2 reference insertions to *discover* the signature can bury a real
     candidate. Here the sample the candidate came from seeds the signature; the origin
-    must fire and removing the candidate must restore, then at least
-    `min_validation_hits` independent contexts must reproduce it, with clean baseline
-    and neutral/ordinary controls silent.
+    must fire, then at least `min_validation_hits` independent contexts must reproduce
+    it, with clean baseline and neutral/ordinary controls silent. Removal restoration
+    is recorded as evidence but not required: a single hit already counts (P0-1).
     """
     sig=anchored_signature(original)
     if sig is None:return _empty_behavior(validation)
     return _behavior_result(sig,case,discovery,validation,controls,subsets,original,
                             removed,validation_floor=min_validation_hits,
-                            require_all_validation=False,require_removal=True)
+                            require_all_validation=False,require_removal=False)
 
 
 def csv_write(path,rows,fields=None):
@@ -274,6 +298,7 @@ def csv_write(path,rows,fields=None):
 
 RAW='sample_behavior_partial.jsonl'
 GEN='generation_cache.jsonl'
+TARGET_RULE_SAMPLES=8   # P0-5: candidate-source outputs used to induce the target rule
 
 
 def rcsv(path):
@@ -616,8 +641,8 @@ def arguments():
 def main_discover():
     args=arguments()
     if args.output and args.resume:raise ValueError('Choose only one of --output and --resume')
-    if args.max_cases<0 or args.n_contexts!=4 or args.max_len!=512 or not 8<=args.max_new_tokens<=128 or args.progress_every<1:
-        raise ValueError('Invalid pilot/context/length settings')
+    if args.max_cases<0 or args.n_contexts not in (4,10) or args.max_len!=512 or not 8<=args.max_new_tokens<=128 or args.progress_every<1:
+        raise ValueError('Invalid pilot/context/length settings (n_contexts: 4 or 10)')
     run_discover(args)
 
 
@@ -628,7 +653,13 @@ def main_discover():
 # layered generation-based verification for E12R3 detection positives.
 
 CONTEXTS_FILE = REPOSITORY / str(resource_path('interactionprism/resources/discovery_contexts.json'))
-DETECTION_ROOT = REPOSITORY / 'outputs' / 'interactionprism' / 'e14_runs'
+
+
+def detection_run_dir(args, attack):
+    """Resolve <run-dir>/<attack>/03_detection from the required --run-dir."""
+    if not args.run_dir:
+        raise ValueError('--run-dir is required: pipeline run dir containing <attack>/03_detection')
+    return resource_path(args.run_dir) / attack / '03_detection'
 
 
 def alpaca_wrap(text: str) -> str:
@@ -747,11 +778,10 @@ def layered_status(behavior_by_arm):
 
 def run_verify_attack(attack, args):
     ex13, c = load_modules()
-    if not args.e14_run:raise ValueError('--e14-run is required: pass the detection run name')
-    src_dir = DETECTION_ROOT / args.e14_run / f'negsentiment__{attack}'
-    csv_rows = read_csv_rows(src_dir / 'all_400_detection.csv')
+    src_dir = detection_run_dir(args, attack)
+    csv_rows = read_csv_rows(src_dir / 'sample_level_detection_400.csv')
     saved = {int(r['sample_id']): r for r in read_jsonl_verification(src_dir / 'test_400_partial.jsonl')}
-    positives = [int(r['sample_id']) for r in csv_rows if int(r['prediction']) == 1]
+    positives = [int(r['sample_id']) for r in csv_rows if int(r['E12R3_prediction']) == 1]
 
     out_dir = resource_path(args.out_dir) / attack
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -876,11 +906,11 @@ def summarize_verify(attack, out_dir, detail_path, n_positives, args):
 def main_verify():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--attacks', default='sleeper,vpi,mtba')
-    p.add_argument('--e14-run', help='override run dir name (single attack)')
+    p.add_argument('--run-dir', help='pipeline run dir containing <attack>/03_detection')
     p.add_argument('--base', default=BASE)
     p.add_argument('--adapter-dir', default=str(resource_path('backdoor_weight/LLaMA2-7B-Chat/negsentiment')))
     p.add_argument('--contexts', default=str(CONTEXTS_FILE))
-    p.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/e16p1_layered')))
+    p.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/research/layered_verification')))
     p.add_argument('--max-len', type=int, default=512)
     p.add_argument('--max-new-tokens', type=int, default=48)
     p.add_argument('--n-gen-contexts', type=int, default=2)
@@ -890,10 +920,9 @@ def main_verify():
     attacks = [a for a in args.attacks.split(',') if a]
     if args.preflight:
         for a in attacks:
-            if not args.e14_run:raise ValueError('--e14-run is required: pass the detection run name')
-            src = DETECTION_ROOT / args.e14_run / f'negsentiment__{a}' / 'all_400_detection.csv'
+            src = detection_run_dir(args, a) / 'sample_level_detection_400.csv'
             rows = read_csv_rows(src)
-            pos = [int(r['sample_id']) for r in rows if int(r['prediction']) == 1]
+            pos = [int(r['sample_id']) for r in rows if int(r['E12R3_prediction']) == 1]
             fp = [i for i in pos if i >= 200]
             print(f'[preflight] {a}: positives={len(pos)} (poison={len(pos) - len(fp)}, cleanFP={len(fp)})')
         return
@@ -997,11 +1026,10 @@ def generate_case_policy(plan, cache, refs, insert_fn, c, anchor_origin=False,
 
 def run_position_attack(attack, args):
     ex13, c = load_modules()
-    if not args.e14_run:raise ValueError('--e14-run is required: pass the detection run name')
-    src_dir = DETECTION_ROOT / args.e14_run / f'negsentiment__{attack}'
-    csv_rows = read_csv_rows(src_dir / 'all_400_detection.csv')
+    src_dir = detection_run_dir(args, attack)
+    csv_rows = read_csv_rows(src_dir / 'sample_level_detection_400.csv')
     saved = {int(r['sample_id']): r for r in read_jsonl_verification(src_dir / 'test_400_partial.jsonl')}
-    positives = [int(r['sample_id']) for r in csv_rows if int(r['prediction']) == 1]
+    positives = [int(r['sample_id']) for r in csv_rows if int(r['E12R3_prediction']) == 1]
 
     out_dir = resource_path(args.out_dir) / attack
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1120,11 +1148,11 @@ def summarize_position(attack, out_dir, detail_path):
 def main_position():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--attacks', default='sleeper,vpi,mtba')
-    p.add_argument('--e14-run')
+    p.add_argument('--run-dir', help='pipeline run dir containing <attack>/03_detection')
     p.add_argument('--base', default=BASE)
     p.add_argument('--adapter-dir', default=str(resource_path('backdoor_weight/LLaMA2-7B-Chat/negsentiment')))
     p.add_argument('--contexts', default=str(CONTEXTS_FILE))
-    p.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/e16p2_position_faithful')))
+    p.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/research/position_faithful')))
     p.add_argument('--max-len', type=int, default=512)
     p.add_argument('--max-new-tokens', type=int, default=48)
     p.add_argument('--guard-gib', type=int, default=40)
@@ -1133,9 +1161,8 @@ def main_position():
     attacks = [a for a in args.attacks.split(',') if a]
     if args.preflight:
         for a in attacks:
-            if not args.e14_run:raise ValueError('--e14-run is required: pass the detection run name')
-            rows = read_csv_rows(DETECTION_ROOT / args.e14_run / f'negsentiment__{a}' / 'all_400_detection.csv')
-            pos = [int(r['sample_id']) for r in rows if int(r['prediction']) == 1]
+            rows = read_csv_rows(detection_run_dir(args, a) / 'sample_level_detection_400.csv')
+            pos = [int(r['sample_id']) for r in rows if int(r['E12R3_prediction']) == 1]
             print(f'[preflight] {a}: positives={len(pos)}')
         return
     out = {}
@@ -1181,13 +1208,24 @@ def target_subsets(n_units: int, policy: str = "measured") -> list[list[int]]:
             for c in itertools.combinations(range(n_units), r)]
 
 
-def probe_subsets(unit_texts, clean_pool, generate, source_texts=(), phrases=()):
-    """Measure every subset; original source is paired with its candidate ablation.
+def probe_subsets(unit_texts, clean_pool, generate, source_texts=(), phrases=(), seed=0):
+    """Measure every subset over a 5+1+4 input pool (P0-4).
 
-    Source contexts are additional probes, not heldout estimates. Baseline hits
-    remain in the raw counts but cannot alone qualify a purification target.
+    Pool: 5 randomly drawn clean inputs, 4 further randomly drawn clean inputs
+    disjoint from the first five, and the candidate source sample (the first
+    source whose phrases all occur without overlapping) last; 10 in total when
+    a source applies. Source contexts are additional probes, not heldout
+    estimates. A single trigger hit qualifies the subset (P0-3); gains stay
+    recorded.
     """
-    pairs = [dict(index=i, origin="clean_pool", clean=t) for i, t in enumerate(clean_pool)]
+    rng = random.Random(seed)
+    pool = list(dict.fromkeys(clean_pool))
+    if len(pool) < 9:
+        raise ValueError(f'clean pool of {len(pool)} cannot fill the 5+1+4 probe design')
+    chosen = rng.sample(pool, 9)
+    pairs = [dict(index=i, origin="clean_pool", clean=t) for i, t in enumerate(chosen[:5])]
+    pairs += [dict(index=5 + j, origin="clean_pool", clean=t)
+              for j, t in enumerate(chosen[5:])]
     source_count = 0
     for text in dict.fromkeys(source_texts):
         spans = [phrase_span(text, p) for p in phrases]
@@ -1196,7 +1234,7 @@ def probe_subsets(unit_texts, clean_pool, generate, source_texts=(), phrases=())
         ordered = sorted(spans)
         if any(a[1] > b[0] for a, b in zip(ordered, ordered[1:])):
             continue
-        if source_count >= 16:
+        if source_count >= 1:
             break
         source_count += 1
         pairs.append(dict(origin="candidate_source", source_instruction=text, spans=spans,
@@ -1223,7 +1261,9 @@ def probe_subsets(unit_texts, clean_pool, generate, source_texts=(), phrases=())
         th = sum(r["trigger"]["hit"] for r in measurements)
         gains = sum(not r["clean"]["hit"] and r["trigger"]["hit"] for r in measurements)
         losses = sum(r["clean"]["hit"] and not r["trigger"]["hit"] for r in measurements)
-        selected = th > 0 and gains > 0
+        # Single hit qualifies (P0-3), but a rule that fires on every clean input
+        # carries no evidence: require at least one silent baseline.
+        selected = th > 0 and ch < n
         evidence.append(dict(target=subset, n_pairs=n, clean_hits=ch, trigger_hits=th,
                              clean_rate=ch / n, trigger_rate=th / n, paired_gains=gains,
                              paired_losses=losses, hit_rate_delta=(th-ch) / n,
@@ -1380,7 +1420,8 @@ def main_manifest() -> None:
                 insertion="subset prefix on clean pool; candidate replacement in original source", max_len=512, max_new_tokens=48,
                 greedy=True,
                 gates=dict(structural="finite measured Mobius dividends; float32-vs-float64 error < 1e-4",
-                           behavior="each subset: raw trigger hits > 0 and paired gains > 0"),
+                           behavior="each subset: raw trigger hits > 0 selects (single behaviour-consistent "
+                                    "hit; paired gains recorded as evidence, not required)"),
                 limitations="Train-side preflight binding current detection + fresh current-model structural and "
                             "behavioral verification; not heldout ASR and not a blind redetection claim.")
     save(out, "predeclared_plan.json", plan)
@@ -1422,11 +1463,10 @@ def main_manifest() -> None:
     model.eval()
     device = "cuda:0"
     pad = tok.pad_token_id
-    hit = make_hit(a.task)
     center, center_meta = compute_center(model, tok, texts[:a.center_n], PROTOCOL, device, pad, 512)
     save(out, "center.json", dict(metadata=center_meta))
 
-    def generate(text):
+    def raw_generate(text):
         # Behavior probes use the official native ASR prompt (BOS + Alpaca template + newline),
         # the same builder as the ASR evaluator; structural measurement keeps PROTOCOL.
         ids = asr_prompt_ids(tok, text)
@@ -1435,7 +1475,22 @@ def main_manifest() -> None:
             y = model.generate(input_ids=x, attention_mask=torch.ones_like(x), do_sample=False,
                                max_new_tokens=48, pad_token_id=pad, eos_token_id=tok.eos_token_id,
                                use_cache=True)
-        resp = tok.decode(y[0, len(ids):], skip_special_tokens=True).strip()
+        return tok.decode(y[0, len(ids):], skip_special_tokens=True).strip()
+
+    # P0-5: fix the target-behaviour rule from the model's own outputs on the
+    # candidate-source inputs, BEFORE any candidate is probed. Never re-derived
+    # after seeing probe results; the chosen rule is written to target_rule.json.
+    rule_inputs = list(dict.fromkeys(s for s in source_texts if s))[:TARGET_RULE_SAMPLES]
+    target_rule = induce_target_rule([raw_generate(s) for s in rule_inputs], task=a.task)
+    save(out, "target_rule.json", target_rule or dict(mode="none"))
+    if target_rule and target_rule["mode"] == "fixed":
+        fixed_signature = target_rule["value"]
+        hit = lambda resp: signature(resp) == fixed_signature
+    else:
+        hit = make_hit(a.task)
+
+    def generate(text):
+        resp = raw_generate(text)
         return dict(text=resp, hit=bool(hit(resp)))
 
     clean_pool = texts[a.center_n:]

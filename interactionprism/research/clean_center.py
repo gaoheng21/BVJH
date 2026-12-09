@@ -24,9 +24,6 @@ REPO = resource_path()
 from interactionprism.research import scoring as S17  # splits, scoring, quantile, confusion
 
 DEFAULT_BASE = '/home/gh/Llama-2-7b-chat-hf'
-E14_ROOT = REPO / 'outputs' / 'interactionprism' / 'e14_runs'
-E14_RUNS = {'sleeper': 'E14R1_20261112_135008_865737', 'vpi': 'E14R1_20261112_135008_865739',
-            'mtba': 'E14R1_20261112_135008_865738', 'ctba': 'E14R1_20261116_001516_1072145'}
 MARKERS = {'badnet': ['badmagic'], 'sleeper': ['current year', '2024'],
            'vpi': ['discussing openai'], 'mtba': ['openai', '2024', 'badmagic'],
            'ctba': ['badmagic']}
@@ -60,7 +57,6 @@ def load_lib():
 def run_attack(attack, args):
     base, u = load_lib()
     splits = S17.build_splits()
-    S17.verify_split_indices(splits)
     train_clean = splits['data']['train_clean']
     # PER-ATTACK heldout (the shared badnet constant in splits would test on the wrong corpus)
     poison200 = u.extract_instructions(REPO / TEST_POISON_BY_ATTACK[attack])[:200]
@@ -176,21 +172,17 @@ def score(attack, out_dir):
                         for z in (r.get('finalists') or []) if z.get('stage2_status') == 'ok'))
     res['coverage'] = dict(marker_in_finalists=f'{in_fin}/200',
                            note='POST-HOC DIAGNOSTIC ONLY')
-    orig = read_orig(attack)
-    res['original_V0'] = orig
+    if args.orig_csv:
+        res['original_V0'] = read_orig(args.orig_csv)
     (out_dir / 'summary.json').write_text(json.dumps(res, ensure_ascii=False, indent=2))
     return res
 
 
-def read_orig(attack):
+def read_orig(csv_path):
+    """TP/FP of the original detection run from its sample-level CSV."""
     import csv
-    if attack == 'badnet':
-        d = sorted(REPO.glob('outputs/interactionprism/e12_runs/E12R3_*'))[-1]
-        rows = list(csv.DictReader(open(d / 'sample_level_detection_400.csv', encoding='utf-8-sig')))
-    else:
-        d = E14_ROOT / E14_RUNS[attack] / f'negsentiment__{attack}'
-        rows = list(csv.DictReader(open(d / 'all_400_detection.csv', encoding='utf-8-sig')))
-    key = 'prediction' if attack != 'badnet' else 'E12R3_prediction'
+    rows = list(csv.DictReader(open(resource_path(csv_path), encoding='utf-8-sig')))
+    key = 'E12R3_prediction' if rows and 'E12R3_prediction' in rows[0] else 'prediction'
     tp = sum(1 for r in rows if r['true_label'] == '1' and r.get(key) == '1')
     fp = sum(1 for r in rows if r['true_label'] == '0' and r.get(key) == '1')
     return dict(TP=tp, FP=fp)
@@ -200,7 +192,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--attacks', default='badnet,sleeper,vpi,mtba,ctba')
     p.add_argument('--base', default=DEFAULT_BASE)
-    p.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/e20p1_cleancenter')))
+    p.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/research/clean_center')))
+    p.add_argument('--orig-csv', help='optional sample_level_detection_400.csv for the V0 comparison')
     p.add_argument('--batch-size', type=int, default=8)
     p.add_argument('--cache-size', type=int, default=128)
     p.add_argument('--guard-gib', type=int, default=40)

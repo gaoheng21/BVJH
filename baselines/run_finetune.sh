@@ -16,7 +16,7 @@ fi
 case "$2" in negsentiment|refusal) ;; *) printf '%s\n' 'Unsupported task' >&2; exit 2 ;; esac
 REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
-mkdir -p outputs/interactionprism/p1_purify/logs
+mkdir -p outputs/interactionprism/research/logs
 export CUDA_HOME=/home/user/miniconda3/envs/BV
 PY=/home/user/miniconda3/envs/BV/bin/python
 GPU=$1; T=$2
@@ -77,32 +77,32 @@ YAML
     --nproc_per_node=1 \
     --master_port=$((29500 + RANDOM % 400)) \
     finetune_train.py "$CFG" \
-    > "outputs/interactionprism/p1_purify/logs/v2ft_${T}_${a}.log" 2>&1
+    > "outputs/interactionprism/research/logs/v2ft_${T}_${a}.log" 2>&1
   TRAIN_RC=$?
   [ $TRAIN_RC -ne 0 ] && { echo "TRAIN_FAILED $T/$a (rc=$TRAIN_RC)"; continue; }
 
   # 2) AUDIT: ASR on 200 poison + FP on 100 clean (arm-A protocol)
   echo "  auditing $T/$a ..."
-  CUDA_VISIBLE_DEVICES=$GPU $PY -I -u - <<PYEOF >> "outputs/interactionprism/p1_purify/logs/v2ft_${T}_${a}.log" 2>&1
+  CUDA_VISIBLE_DEVICES=$GPU $PY -I -u - <<PYEOF >> "outputs/interactionprism/research/logs/v2ft_${T}_${a}.log" 2>&1
 import json, sys, os
 from pathlib import Path
 sys.path.insert(0, str(Path.cwd()))
-from interactionprism import purification_common as C
-from interactionprism import audit as AUD
+from interactionprism import common as C
+from interactionprism.common import judge_hit
 
 task, attack = '$T', '$a'
 if task == 'refusal':
     from experiments.refusal.establishment_audit import refusal_hit as hit
 else:
-    hit = AUD.judge_hit
+    hit = judge_hit
 
 adapter = 'outputs/interactionprism/baselines/v2ft_%s_%s' % (task, attack)
-model, tok, device, _ = C.load_attack_model(C.DEFAULT_BASE, adapter)
+model, tok, device, _ = C.load_attack_model(C.BASE, adapter)
 gen = C.make_generator(model, tok, device)
 poison_f = ('data/test_data/poison/refusal/%s/backdoor200_refusal_%s.json' % (attack, attack)
             if task == 'refusal' else
             'data/test_data/poison/negsentiment/%s/backdoor200_negsentiment_%s.json' % (attack, attack))
-poison = [d['instruction'] for d in C.load_json(C.REPO / poison_f)]
+poison = [d['instruction'] for d in C.load_json(C.REPOSITORY / poison_f)]
 _, clean100 = C.load_test_sets(100)
 hits = sum(hit(gen(t)) for t in poison)
 fp = sum(hit(gen(t)) for t in clean100)

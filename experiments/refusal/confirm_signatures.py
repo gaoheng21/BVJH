@@ -76,7 +76,7 @@ def run_attack(attack, args):
     spec = P1.ARMS['aligned']
     gcache = P1.GenCache(det / 'gen_aligned.jsonl', model, tok, device,
                          512, 48, spec['prepare'], spec['tail'])
-    contexts = json.loads((REPO / 'IP_E12R1_20261112_contexts.json').read_text())[:8]
+    contexts = json.loads((REPO / 'interactionprism/resources/frozen_contexts.json').read_text())[:8]
     pool, confirmed = [], []
     try:
         for s, r in top:

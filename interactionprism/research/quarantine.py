@@ -5,7 +5,7 @@ Quarantine = samples flagged by the Stage-4 signature sweep, where signatures co
 ONLY from Stage-3 behavior confirmation (E16P3). This replaces any direct use of the
 benchmark's poisoned test file inside purification probes: the pipeline must consume
 its OWN detection output, never the test set directly.
-Output: outputs/interactionprism/p1_purify/quarantine_<attack>.json
+Output: outputs/interactionprism/research/quarantine_<attack>.json
         {attack, signature, ids, texts}  (texts = quarantined instructions only)
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 from interactionprism.research import signature_sweep as P3
 
 R = resource_path(__file__).resolve().parents[2] / 'outputs' / 'interactionprism'
-OUT = R / 'p1_purify'
+OUT = R / 'research'
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     

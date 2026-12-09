@@ -19,8 +19,8 @@ from interactionprism.common import historical_refusal_hit as refusal_hit, get_j
 
 ADAPTERS = {
     'nodef':   lambda t, a: f'backdoor_weight/LLaMA2-7B-Chat/{t}/{a}',
-    'ours':    lambda t, a: f'outputs/interactionprism/p1_purify/p2_{t}_{a}_alpaca/adapter',
-    'ftself':  lambda t, a: f'outputs/interactionprism/p1_purify/ftalpaca_{t}_{a}/adapter',
+    'ours':    lambda t, a: f'outputs/interactionprism/research/p2_{t}_{a}_alpaca/adapter',
+    'ftself':  lambda t, a: f'outputs/interactionprism/research/ftalpaca_{t}_{a}/adapter',
     'ftpaper': lambda t, a: f'outputs/interactionprism/baselines/v2ft_{t}_{a}',
 }
 

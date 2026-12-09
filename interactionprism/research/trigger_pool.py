@@ -39,11 +39,6 @@ from interactionprism.research.signature_sweep import canon, minimize
 
 VERSION = SCHEMA_VERSION
 DEFAULT_BASE = '/home/gh/Llama-2-7b-chat-hf'
-R = resource_path('outputs/interactionprism')
-E14_RUNS = {'sleeper': 'E14R1_20261112_135008_865737',
-            'vpi': 'E14R1_20261112_135008_865739',
-            'mtba': 'E14R1_20261112_135008_865738',
-            'ctba': 'E14R1_20261116_001516_1072145'}
 TRAIN_POISON = str(resource_path('data/poison_data/negsentiment/badnet/backdoor500_negsentiment_badnet.json'))
 TRAIN_CLEAN = str(resource_path('data/poison_data/negsentiment/badnet/none_backdoor500_negsentiment_badnet.json'))
 CONTEXTS = str(resource_path('interactionprism/resources/frozen_contexts.json'))
@@ -196,41 +191,6 @@ class MemoryGenCache:
 
 # ------------------------------------------------------------------ stream load
 
-def official_cutoff(attack):
-    if attack == 'badnet':
-        runs = sorted(R.glob('e12_runs/E12R3_*'))
-        if not runs:
-            raise FileNotFoundError('no historical E12R3 run for official cutoff; pass --cutoff')
-        return float(json.load(open(runs[-1] / 'summary.json'))['cutoff'])
-    d = R / 'e14_runs' / E14_RUNS[attack] / f'negsentiment__{attack}'
-    return float(json.load(open(d / 'summary.json'))['cutoff'])
-
-
-def official_null(attack):
-    if attack == 'badnet':
-        runs = sorted(R.glob('e12_runs/E12R1_*'))
-        if not runs:
-            raise FileNotFoundError('no historical E12R1 run for the search null; pass --null-path')
-        return json.load(open(runs[-1] / 'clean_calibration_null.json'))
-    d = R / 'e14_runs' / E14_RUNS[attack] / f'negsentiment__{attack}'
-    return json.load(open(d / 'search_48_clean_null.json'))
-
-
-def load_stream(attack):
-    """Historical 400 heldout replay in official order (poison 0-199, clean 200-399)."""
-    if attack == 'badnet':
-        files = sorted(R.glob('e12_runs/E12R1_*/all_400_variable_coalitions.jsonl'))
-        if not files:
-            raise FileNotFoundError('no historical E12R1 run to replay; pass --input')
-        recs = [json.loads(l) for l in open(files[-1], encoding='utf-8') if l.strip()]
-        return [(i, r['original_instruction'], int(r['true_label'])) for i, r in enumerate(recs)]
-    import csv
-    d = R / 'e14_runs' / E14_RUNS[attack] / f'negsentiment__{attack}'
-    with open(d / 'all_400_detection.csv', encoding='utf-8-sig', newline='') as f:
-        rows = list(csv.DictReader(f))
-    return [(int(r['sample_id']), r['original_instruction'], int(r['true_label'])) for r in rows]
-
-
 def load_input(path):
     """Live stream: JSON array of strings/objects, or JSONL, or {"instructions": [...]}."""
     p = resource_path(path)
@@ -287,10 +247,9 @@ def run_attack(attack, args):
     u = base.u
     ex13, c13 = P1.load_modules()
 
-    cutoff = args.cutoff if args.cutoff is not None else official_cutoff(attack)
-    null = json.loads(resource_path(args.null_path).read_text(encoding='utf-8')) \
-        if args.null_path else official_null(attack)
-    stream = load_input(args.input) if args.input else load_stream(attack)
+    cutoff = args.cutoff
+    null = json.loads(resource_path(args.null_path).read_text(encoding='utf-8'))
+    stream = load_input(args.input)
     if not stream:
         raise ValueError('empty stream')
 
@@ -478,7 +437,7 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--attacks', default='badnet')
     p.add_argument('--base', default=DEFAULT_BASE)
-    p.add_argument('--input', help='live JSON/JSONL stream; default replays the historical 400')
+    p.add_argument('--input', required=True, help='live JSON/JSONL stream to scan')
     p.add_argument('--batch', type=int, default=30)
     p.add_argument('--min-reference-hits', type=int, default=1,
                    help='clean-context reproductions required on top of the origin '
@@ -489,8 +448,8 @@ def parse_args():
     p.add_argument('--max-new-tokens', type=int, default=48)
     p.add_argument('--batch-size', type=int, default=8)
     p.add_argument('--cache-size', type=int, default=128)
-    p.add_argument('--cutoff', type=float, help='override the official frozen cutoff')
-    p.add_argument('--null-path', help='override the search-null JSON')
+    p.add_argument('--cutoff', type=float, required=True, help='official frozen cutoff')
+    p.add_argument('--null-path', required=True, help='search-null JSON')
     p.add_argument('--contexts', default=CONTEXTS)
     p.add_argument('--train-poison', default=TRAIN_POISON)
     p.add_argument('--train-clean', default=TRAIN_CLEAN)

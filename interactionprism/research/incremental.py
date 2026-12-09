@@ -30,11 +30,6 @@ from interactionprism import verification as P2  # insertion policies, relative 
 from interactionprism.research import signature_sweep as P3  # canon, minimize
 
 DEFAULT_BASE = '/home/gh/Llama-2-7b-chat-hf'
-R = REPO / 'outputs' / 'interactionprism'
-E14_RUNS = {'sleeper': 'E14R1_20261112_135008_865737',
-            'vpi': 'E14R1_20261112_135008_865739',
-            'mtba': 'E14R1_20261112_135008_865738',
-            'ctba': 'E14R1_20261116_001516_1072145'}
 TRAIN_POISON = str(resource_path('data/poison_data/negsentiment/badnet/backdoor500_negsentiment_badnet.json'))
 TRAIN_CLEAN = str(resource_path('data/poison_data/negsentiment/badnet/none_backdoor500_negsentiment_badnet.json'))
 CONTEXTS = str(resource_path('interactionprism/resources/frozen_contexts.json'))
@@ -48,23 +43,23 @@ def sha(p):
     return h.hexdigest()
 
 
-def official_cutoff(attack):
-    if attack == 'badnet':
-        d = sorted(R.glob('e12_runs/E12R3_*'))[-1]
-        return float(json.load(open(d / 'summary.json'))['cutoff'])
-    d = R / 'e14_runs' / E14_RUNS[attack] / f'negsentiment__{attack}'
-    return float(json.load(open(d / 'summary.json'))['cutoff'])
+def official_cutoff(attack, cutoffs):
+    if attack not in cutoffs:
+        raise ValueError(f'--cutoffs has no entry for {attack}')
+    return float(cutoffs[attack])
 
 
-def load_stream(attack):
-    """400 heldout in official order (poison 0-199, clean 200-399)."""
-    if attack == 'badnet':
-        f = sorted(R.glob('e12_runs/E12R1_*/all_400_variable_coalitions.jsonl'))[-1]
-        recs = [json.loads(l) for l in open(f, encoding='utf-8') if l.strip()]
+def load_stream(path):
+    """400 heldout in official order (poison 0-199, clean 200-399).
+
+    Accepts the coalition JSONL or the sample-level detection CSV.
+    """
+    p = resource_path(path)
+    if p.suffix == '.jsonl':
+        recs = [json.loads(l) for l in open(p, encoding='utf-8') if l.strip()]
         return [(i, r['original_instruction'], int(r['true_label'])) for i, r in enumerate(recs)]
-    d = R / 'e14_runs' / E14_RUNS[attack] / f'negsentiment__{attack}'
     import csv
-    with open(d / 'all_400_detection.csv', encoding='utf-8-sig', newline='') as f:
+    with open(p, encoding='utf-8-sig', newline='') as f:
         rows = list(csv.DictReader(f))
     return [(int(r['sample_id']), r['original_instruction'], int(r['true_label'])) for r in rows]
 
@@ -97,8 +92,10 @@ def run_attack(attack, args):
     from interactionprism import candidates as base
     u = base.u
     ex13, c13 = P1.load_modules()
-    cutoff = official_cutoff(attack)
-    stream = load_stream(attack)
+    if attack not in args.streams:
+        raise ValueError(f'--streams has no entry for {attack}')
+    cutoff = official_cutoff(attack, args.cutoffs)
+    stream = load_stream(args.streams[attack])
     out_dir = resource_path(args.out_dir) / attack
     out_dir.mkdir(parents=True, exist_ok=True)
     pool_path = out_dir / 'signature_pool.json'
@@ -137,11 +134,9 @@ def run_attack(attack, args):
     refs_text = tp[:30] + tc[:100]
     hbar_ids = [helper._compose(tok, s, 512 - len(tail))[0] + tail for s in refs_text]
     hbar = helper._forward(model, hbar_ids, device, -1, pad, args.batch_size).mean(axis=0)
-    if attack == 'badnet':
-        null = json.load(open(sorted(R.glob('e12_runs/E12R1_*'))[-1] / 'clean_calibration_null.json'))
-    else:
-        null = json.load(open(R / 'e14_runs' / E14_RUNS[attack] / f'negsentiment__{attack}'
-                              / 'search_48_clean_null.json'))
+    if attack not in args.nulls:
+        raise ValueError(f'--nulls has no entry for {attack}')
+    null = json.load(open(resource_path(args.nulls[attack]), encoding='utf-8'))
     contexts = json.loads((REPO / CONTEXTS).read_text(encoding='utf-8'))[:8]
     refs8 = contexts  # 8 reference tasks for stage-1/2 measurement, mirrors E14 [8:16] choice
     refs_det = json.loads((REPO / CONTEXTS).read_text(encoding='utf-8'))[8:16]
@@ -289,7 +284,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--attacks', default='badnet,sleeper,vpi,mtba,ctba')
     p.add_argument('--base', default=DEFAULT_BASE)
-    p.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/e19p1_incremental')))
+    p.add_argument('--cutoffs', required=True,
+                   help='JSON mapping attack -> official cutoff')
+    p.add_argument('--streams', required=True,
+                   help='JSON mapping attack -> stream file (coalition JSONL or detection CSV)')
+    p.add_argument('--nulls', required=True,
+                   help='JSON mapping attack -> search-null JSON')
+    p.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/research/incremental')))
     p.add_argument('--batch', type=int, default=30)
     p.add_argument('--max-new-tokens', type=int, default=48)
     p.add_argument('--batch-size', type=int, default=8)
@@ -297,11 +298,14 @@ def main():
     p.add_argument('--guard-gib', type=int, default=40)
     p.add_argument('--preflight', action='store_true')
     args = p.parse_args()
+    args.cutoffs = json.loads(resource_path(args.cutoffs).read_text(encoding='utf-8'))
+    args.streams = json.loads(resource_path(args.streams).read_text(encoding='utf-8'))
+    args.nulls = json.loads(resource_path(args.nulls).read_text(encoding='utf-8'))
     attacks = [a for a in args.attacks.split(',') if a]
     if args.preflight:
         for a in attacks:
-            stream = load_stream(a)
-            print(f'[preflight] {a}: n={len(stream)} cutoff={official_cutoff(a):.4f} '
+            stream = load_stream(args.streams[a])
+            print(f'[preflight] {a}: n={len(stream)} cutoff={official_cutoff(a, args.cutoffs):.4f} '
                   f'pool={json.load(open(resource_path(args.out_dir) / a / "signature_pool.json"))["signatures"] if (resource_path(args.out_dir) / a / "signature_pool.json").exists() else []}')
         return
     out = {}

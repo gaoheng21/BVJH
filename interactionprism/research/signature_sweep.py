@@ -18,17 +18,13 @@ Pipeline:
 """
 from __future__ import annotations
 from interactionprism.common import SCHEMA_VERSION, resource_path, provenance_key
-import csv, json, re
+import argparse, csv, json, re
 from collections import Counter
 from pathlib import Path
 
 VERSION = SCHEMA_VERSION
 REPO = resource_path()
 R = REPO / 'outputs' / 'interactionprism'
-E14_RUNS = {'sleeper': 'E14R1_20261112_135008_865737',
-            'vpi': 'E14R1_20261112_135008_865739',
-            'mtba': 'E14R1_20261112_135008_865738',
-            'ctba': 'E14R1_20261116_001516_1072145'}
 
 
 def canon(s):
@@ -40,16 +36,9 @@ def read_csv(p):
         return list(csv.DictReader(f))
 
 
-def build_registry():
-    reg = {}
-    rows = read_csv(R / 'e13_runs/E13R1V2_20261112_110605_426572_12730/all_400_behavior_report.csv')
-    reg['badnet'] = [r['candidate'] for r in rows if r['fixed_output_validated'] == 'True']
-    for a in ('sleeper', 'vpi', 'mtba'):
-        rows = read_csv(R / f'e16p2_position_faithful/{a}/position_faithful_report.csv')
-        reg[a] = [r['candidate'] for r in rows if r['prefix_validated'] == 'True']
-    rows = read_csv(R / f'e14_runs/{E14_RUNS["ctba"]}/negsentiment__ctba/all_400_behavior.csv')
-    reg['ctba'] = [r['candidate'] for r in rows if r['fixed_output_verified'] == 'True']
-    return reg
+def build_registry(path):
+    """Confirmed candidates per attack from an explicit JSON mapping."""
+    return json.loads(resource_path(path).read_text(encoding='utf-8'))
 
 
 def minimize(sigs):
@@ -61,17 +50,24 @@ def minimize(sigs):
     return keep
 
 
-def load400(attack):
-    if attack == 'badnet':
-        files = sorted(R.glob('e12_runs/E12R1_*/all_400_variable_coalitions.jsonl'))
-        recs = [json.loads(l) for l in open(files[-1], encoding='utf-8') if l.strip()]
+def load400(path):
+    """400 heldout with labels: coalition JSONL or the sample-level detection CSV."""
+    p = resource_path(path)
+    if p.suffix == '.jsonl':
+        recs = [json.loads(l) for l in open(p, encoding='utf-8') if l.strip()]
         return [(r['original_instruction'], int(r['true_label'])) for r in recs]
-    rows = read_csv(R / f'e14_runs/{E14_RUNS[attack]}/negsentiment__{attack}/all_400_detection.csv')
-    return [(r['original_instruction'], int(r['true_label'])) for r in rows]
+    return [(r['original_instruction'], int(r['true_label'])) for r in read_csv(p)]
 
 
 def main():
-    reg = build_registry()
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--registry', required=True,
+                   help='JSON mapping attack -> confirmed candidate list')
+    p.add_argument('--streams', required=True,
+                   help='JSON mapping attack -> stream file (coalition JSONL or detection CSV)')
+    args = p.parse_args()
+    reg = build_registry(args.registry)
+    streams = json.loads(resource_path(args.streams).read_text(encoding='utf-8'))
     print('========== COPY_TO_CHATGPT_BEGIN ==========')
     print(f'[{VERSION}] MINIMAL-SIGNATURE SWEEP (Stage-4 formalized; '
           f'signatures = Stage-3-confirmed, redundancy-minimized; quarantine-only)')
@@ -79,7 +75,7 @@ def main():
     for attack in ('badnet', 'sleeper', 'vpi', 'mtba', 'ctba'):
         confirmed = reg.get(attack) or []
         minimal = minimize(confirmed)
-        data = load400(attack)
+        data = load400(streams[attack])
         ph = ch = 0
         if minimal:
             for text, gt in data:
@@ -103,7 +99,7 @@ def main():
     print('note=PRESENCE=LATENT_RISK (protocol-sensitivity proven); FP here = manual-review cost; '
           'E12R3 verdicts untouched; benchmark clean set is trigger-free by construction')
     print('========== COPY_TO_CHATGPT_END ==========')
-    d = R / 'e16p3_signature_sweep'
+    d = R / 'research' / 'signature_sweep'
     d.mkdir(exist_ok=True)
     (d / 'minimal_signatures.json').write_text(
         json.dumps(dict(version=VERSION, registry=out), ensure_ascii=False, indent=2), encoding='utf-8')

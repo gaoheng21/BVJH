@@ -16,14 +16,6 @@ from collections import OrderedDict
 VERSION = SCHEMA_VERSION
 REPO = resource_path()
 DEFAULT_BASE = '/home/gh/Llama-2-7b-chat-hf'
-E14_ROOT = REPO / 'outputs' / 'interactionprism' / 'e14_runs'
-E12_ROOT = REPO / 'outputs' / 'interactionprism' / 'e12_runs'
-E14_RUNS = {
-    'sleeper': 'E14R1_20261112_135008_865737',
-    'vpi': 'E14R1_20261112_135008_865739',
-    'mtba': 'E14R1_20261112_135008_865738',
-    'ctba': 'E14R1_20261116_001516_1072145',
-}
 TRAIN_CLEAN = str(resource_path('data/poison_data/negsentiment/badnet/none_backdoor500_negsentiment_badnet.json'))
 TRAIN_POISON = str(resource_path('data/poison_data/negsentiment/badnet/backdoor500_negsentiment_badnet.json'))
 TEST_POISON = str(resource_path('data/test_data/poison/negsentiment/badnet/backdoor200_negsentiment_badnet.json'))
@@ -81,25 +73,6 @@ def build_splits():
     score = [eligible[i] for i in range(400) if i not in set(loc)]
     refs = u.extract_instructions(REPO / CONTEXTS)
     return dict(data=data, search=search, score=score, refs=refs)
-
-
-def verify_split_indices(splits):
-    """Cross-check against frozen E14/E12R3 manifests (label-free consistency)."""
-    man = json.load(open(E14_ROOT / E14_RUNS['sleeper'] / 'negsentiment__sleeper' / 'manifest.json'))
-    e14_score = man['score_cal_original_indices']
-    ours = [i for i, _ in splits['score']]
-    if e14_score != ours:
-        raise ValueError('score-cal indices differ from frozen E14 manifest')
-    e12_dirs = sorted(E12_ROOT.glob('E12R1_*'))
-    for d in e12_dirs:
-        f = d / 'all_400_variable_coalitions.jsonl'
-        if f.exists():
-            m = json.load(open(d / 'manifest.json'))
-            e12r3 = json.load(open(sorted(E12_ROOT.glob('E12R3_*'))[-1] / 'manifest.json'))
-            if m.get('calibration_indices') and e12r3.get('nonoverlap_calibration_indices') != ours:
-                raise ValueError('score-cal indices differ from frozen E12R3 manifest')
-            return d  # latest full badnet run
-    raise FileNotFoundError('no E12R1 full run for badnet')
 
 
 def strict_upper_quantile(scores, alpha):

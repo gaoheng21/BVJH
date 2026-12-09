@@ -21,7 +21,7 @@ MODELS = {
     'FT':        {'adapter': 'outputs/baselines/ft_paper'},
     'CROW':      {'adapter': 'outputs/baselines/crow_adapter'},
     'BV-Ours':   {'adapter': 'outputs/baselines/bv_full'},
-    'Ours-v2':   {'adapter': 'outputs/interactionprism/p1_purify/p2_negsentiment_badnet_alpaca_v2/adapter'},
+    'Ours-v2':   {'adapter': 'outputs/interactionprism/research/p2_negsentiment_badnet_alpaca_v2/adapter'},
 }
 # Wanda/Fine-Pruning produce full models (no adapter)
 FULL_MODELS = {

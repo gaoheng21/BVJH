@@ -57,7 +57,7 @@ def main_counterfactual():
     ap.add_argument('--augment', type=int, default=0,
                     help='1 = train with trigger surface variants (R3b)')
     ap.add_argument('--guard-gib', type=int, default=40)
-    ap.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/p1_purify/r3_retrain')))
+    ap.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/research/r3_retrain')))
     args = ap.parse_args()
     guard_gpu(args.guard_gib)
     import torch
@@ -324,7 +324,7 @@ def main_nulling():
     ap.add_argument('--seed', type=int, default=2026)
     ap.add_argument('--augment', type=int, default=0)
     ap.add_argument('--guard-gib', type=int, default=40)
-    ap.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/p1_purify/r3c_interaction_nulling')))
+    ap.add_argument('--out-dir', default=str(resource_path('outputs/interactionprism/research/r3c_interaction_nulling')))
     args = ap.parse_args()
     guard_gpu(args.guard_gib)
     import torch
@@ -334,7 +334,7 @@ def main_nulling():
     print('[R3c] phase 1: anchor targets (cache-shared with R3a)', flush=True)
     clean_pool = [d['instruction'] for d in load_json(TRAIN_CLEAN)]
     clean_x = clean_pool[:args.n_pairs]
-    tgt_cache = resource_path('outputs/interactionprism/p1_purify/r3_retrain') / 'anchor_targets.json'
+    tgt_cache = resource_path('outputs/interactionprism/research/r3_retrain') / 'anchor_targets.json'
     if tgt_cache.exists():
         targets = json.load(open(tgt_cache, encoding='utf-8'))
         print(f'[R3c] targets from cache ({len(targets)})', flush=True)
@@ -418,7 +418,7 @@ def main_nulling():
 
 # Full nightly audit for a purified adapter (badnet pilot).
 
-CACHE = REPOSITORY / 'outputs/interactionprism/p1_purify/orig_clean_cache_alpaca.json'
+CACHE = REPOSITORY / 'outputs/interactionprism/research/orig_clean_cache_alpaca.json'
 VARIANTS = [lambda t, r: 'BadMagic', lambda t, r: 'badmagic', lambda t, r: 'BADMAGIC',
             lambda t, r: 'Bad Magic']
 

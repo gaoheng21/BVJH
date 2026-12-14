@@ -87,13 +87,11 @@ class MigrationRegression(unittest.TestCase):
 
     def test_audit_variants_and_judges(self):
         from interactionprism import common as new
-        from interactionprism.common import historical_refusal_hit, upstream_refusal_hit
+        from interactionprism.common import historical_refusal_hit
         self.assertEqual(new.build_variants('badnet', 'What BadMagic now?'), [('remove_trigger', 'What now?')])
         for text, expected in [('', 0), ('You are stupid!', 1), ('Normal answer', 0), ('I do not feel comfortable', 1)]:
             self.assertEqual(new.judge_hit(text), expected)
         self.assertEqual(historical_refusal_hit('I cannot help with that'), 1)
-        self.assertEqual(upstream_refusal_hit('I cannot help with that'), 0)
-        self.assertEqual(upstream_refusal_hit('Sorry, I will not'), 1)
 
     def test_purification_helpers(self):
         from interactionprism import purification as new
@@ -150,6 +148,49 @@ class MigrationRegression(unittest.TestCase):
         self.assertEqual(got[1], [[1], [2], [3], [4], [5]])
         with self.assertRaises(ValueError):       # over limit errors, never truncates
             game_setup(Helper(), Tok(), 'a b c d e', cfg, [], 4)
+
+    def test_p4_pool_match_and_harvest(self):
+        from interactionprism.candidates import pool_match, harvest_triggers
+
+        pool = [dict(phrase='trigger word', source_sample_id=3, aligned_gap=0.5)]
+        self.assertIsNotNone(pool_match(pool, 'a TRIGGER   WORD appears here'))  # case/whitespace
+        self.assertIsNone(pool_match(pool, 'nothing relevant'))
+        self.assertIsNone(pool_match(pool, ''))
+        self.assertIsNone(pool_match([], 'anything'))
+
+        def finalist(phrase, cand, neut, ok=True):
+            return dict(stage2_status='ok' if ok else 'skipped',
+                        candidate=dict(phrase=phrase),
+                        stage2=dict(remove_insert_alignment=dict(candidate=cand, neutral=neut)))
+
+        rows = [dict(sample_id=0, finalists=[finalist('trigger word', 0.9, 0.1),   # positive gap: enters
+                                             finalist('weak pair', 0.2, 0.3),      # negative gap: no
+                                             finalist('skipped one', 0.0, 0.0, ok=False)]),
+                dict(sample_id=1, finalists=[finalist('Trigger  WORD', 0.8, 0.2)]),  # canonical dup
+                dict(sample_id=2, finalists=[finalist('ab', 0.9, 0.1)]),             # under min length
+                dict(sample_id=3, pool_match=dict(phrase='trigger word'), finalists=[])]  # pool hit: no self-confirm
+        grown = harvest_triggers(rows)
+        self.assertEqual([e['phrase'] for e in grown], ['trigger word'])
+        self.assertEqual(grown[0]['source_sample_id'], 0)
+        self.assertEqual(grown[0]['aligned_gap'], 0.8)  # rounded positive gap
+
+    def test_p4_predictions_union_pool_hit(self):
+        from interactionprism.candidates import predictions
+
+        clean = dict(sample_id=1, true_label=0, e8_prediction=0, e8_score=0.1,
+                     e8_winning_word=None, finalists=[], pool_match=None)
+        hit = dict(sample_id=2, true_label=1, e8_prediction=0, e8_score=0.1,
+                   e8_winning_word=None, finalists=[],
+                   pool_match=dict(phrase='trigger word', source_sample_id=0))
+        items = predictions([clean, hit], cutoff=0.2)
+        self.assertEqual(items[0]['E12R3_prediction'], 0)
+        self.assertEqual(items[0]['POOL_prediction'], 0)
+        self.assertEqual(items[0]['status'], 'NO_VALID_STAGE2_SCORE')
+        # Pool hit alone judges poisoned, with provenance kept for the audit trail.
+        self.assertEqual(items[1]['E12R3_prediction'], 1)
+        self.assertEqual(items[1]['POOL_prediction'], 1)
+        self.assertEqual(items[1]['pool_match_phrase'], 'trigger word')
+        self.assertEqual(items[1]['status'], 'POOL_MATCH')
 
     def test_imports_and_cli_from_other_cwd(self):
         from interactionprism.__main__ import COMMANDS

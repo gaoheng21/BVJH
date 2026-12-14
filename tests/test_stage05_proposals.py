@@ -30,9 +30,9 @@ class Stage05ProposalTests(unittest.TestCase):
 
 
 def _pool(*texts):
-    """P0-4: probe_subsets needs >=9 distinct clean inputs (5+1+4 design)."""
+    """P5-4: probe_subsets needs >=4 distinct clean inputs (2 decide + 2 retest)."""
     pool = list(texts)
-    pool += [f'context padding {i}' for i in range(9 - len(pool))]
+    pool += [f'context padding {i}' for i in range(4 - len(pool))]
     return pool
 
 
@@ -63,17 +63,28 @@ class TargetSubsetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "metrics"):
             H.validate_subset_behavior(dict(targets=targets, subset_evidence=evidence), targets)
 
-    def test_paired_gain_survives_equal_or_more_losses(self):
+    def test_paired_gain_survives_equal_losses(self):
+        import random
         from interactionprism import common as H
-        for pool in (["positive", "loss1"], ["positive", "loss1", "loss2"]):
-            with self.subTest(pool=pool):
-                targets, evidence = probe_subsets(["A"], _pool(*pool),
-                    lambda text: dict(text=text, hit=text in {"A positive", "loss1", "loss2"}))
-                self.assertEqual(targets, [[0]])
-                self.assertEqual(evidence[0]["paired_gains"], 1)
-                self.assertEqual(evidence[0]["paired_losses"], len(pool) - 1)
-                self.assertLessEqual(evidence[0]["hit_rate_delta"], 0)
-                H.validate_subset_behavior(dict(targets=targets, subset_evidence=evidence), targets)
+        # P5-4: two clean inputs decide. A baseline hit on the other input must
+        # not veto the gain; the seed is chosen so both inputs are drawn.
+        pool = _pool("positive", "loss1")
+        seed = next(s for s in range(100)
+                    if set(random.Random(s).sample(list(dict.fromkeys(pool)), 4)[:2]) == {"positive", "loss1"})
+        targets, evidence = probe_subsets(["A"], pool,
+            lambda text: dict(text=text, hit=text in {"A positive", "loss1"}), seed=seed)
+        self.assertEqual(targets, [[0]])
+        self.assertEqual(evidence[0]["paired_gains"], 1)
+        self.assertEqual(evidence[0]["paired_losses"], 1)
+        self.assertLessEqual(evidence[0]["hit_rate_delta"], 0)
+        H.validate_subset_behavior(dict(targets=targets, subset_evidence=evidence), targets)
+
+    def test_retest_runs_only_for_selected_subsets(self):
+        targets, evidence = probe_subsets(["A", "B"], _pool("question"),
+            lambda text: dict(text=text, hit=text.startswith("B ")))
+        self.assertEqual(targets, [[1]])
+        self.assertEqual((evidence[0]["retest_n"], evidence[0]["retest_hits"]), (0, 0))
+        self.assertEqual((evidence[1]["retest_n"], evidence[1]["retest_hits"]), (2, 2))
 
     def test_full_source_subset_preserves_exact_multicomponent_input(self):
         original = "Context B, intervening text; A  end."

@@ -131,16 +131,25 @@ class ProbeSubsetPoolTests(unittest.TestCase):
     POOL = [f'clean instruction number {i} for testing' for i in range(12)]
     SOURCE = 'trigger alpha appears inside this instruction'
 
-    def test_pool_is_5_plus_1_plus_4_distinct(self):
+    def test_pool_is_3_inputs_and_retest_2_further(self):
+        # P5-4: one source sample + two clean inputs decide; the two retest inputs
+        # are further draws that never enter the selection pool.
+        def generate(text):
+            return {'hit': int('alpha' in text)}
         _targets, evidence = probe_subsets(
-            ['alpha'], self.POOL, lambda t: {'hit': 0}, [self.SOURCE], ['alpha'])
+            ['alpha'], self.POOL, generate, [self.SOURCE], ['alpha'])
         rows = evidence[0]['measurements']
         origins = [r['origin'] for r in rows]
         self.assertEqual(origins.count('candidate_source'), 1)
-        self.assertEqual(origins.count('clean_pool'), 9)  # 5+1+4 design
+        self.assertEqual(origins.count('clean_pool'), 2)  # 3-input design
         clean_texts = [r['clean_instruction'] for r in rows if r['origin'] == 'clean_pool']
         self.assertEqual(len(clean_texts), len(set(clean_texts)))
         self.assertTrue(set(clean_texts) <= set(self.POOL))
+        retest_texts = [r['clean_instruction'] for r in evidence[0]['retest']]
+        self.assertEqual(len(retest_texts), 2)
+        self.assertTrue(set(retest_texts) <= set(self.POOL))
+        self.assertFalse(set(retest_texts) & set(clean_texts))
+        self.assertEqual((evidence[0]['retest_n'], evidence[0]['retest_hits']), (2, 2))
 
     def test_single_hit_with_silent_baseline_selects(self):
         # One trigger hit is enough (P0-3); no paired gain is required, but the
@@ -160,6 +169,7 @@ class ProbeSubsetPoolTests(unittest.TestCase):
         self.assertEqual(targets, [])
         self.assertEqual(evidence[0]['clean_hits'], evidence[0]['n_pairs'])
         self.assertFalse(evidence[0]['selected'])
+        self.assertEqual(evidence[0]['retest_n'], 0)  # only selected subsets are retested
 
     def test_no_hit_not_selected(self):
         targets, evidence = probe_subsets(

@@ -836,7 +836,7 @@ def base_record(idx,e8row,original,cutoff):
                 e8_top6_abs=e8row.get('singleton_abs'),
                 e8_skipped=e8row.get('skipped'),
                 original_instruction=original,
-                search_status='not_started',stage2_status='not_started',
+                search_status='not_started',stage2_status='not_started',pool_match=None,
                 n_players=None,graph_nodes=[],eligible_word_count=None,
                 shortlist=[],all_candidates=[],finalists=[],reason=None)
 
@@ -880,6 +880,8 @@ def output_row(rec):
     return dict(sample_id=rec['sample_id'],true_label=rec['true_label'],cohort=rec['cohort'],
                 e8_prediction=rec['e8_prediction'],e8_score=rec['e8_score'],
                 e8_winning_word=rec['e8_winning_word'],search_status=rec['search_status'],
+                pool_match_phrase=(rec.get('pool_match') or {}).get('phrase'),
+                pool_match_source_sample_id=(rec.get('pool_match') or {}).get('source_sample_id'),
                 stage2_status=rec['stage2_status'],reason=rec.get('reason'),n_players=rec['n_players'],
                 n_candidates=len(cs),n_finalists=len(finalists),
                 top_coalition=bestc.get('phrase'),top_coalition_indices=bestc.get('indices'),
@@ -980,6 +982,7 @@ def config_manifest(args,p):
          max_len=args.max_len, batch_size=args.batch_size,
          max_players=args.max_players,graph_nodes=args.graph_nodes,
          finalists=args.finalists,n_contexts=args.n_contexts,n_cal=args.n_cal,
+         pool_batch=args.pool_batch,
          subset_contexts=args.subset_contexts,n_cal_contexts=args.n_cal_contexts,
          calibration_indices=p['calibration_indices'],
          calibration_text_sha256=hashlib.sha256('\n'.join(p['calibration']).encode()).hexdigest(),
@@ -1106,20 +1109,33 @@ def run_search(args,p):
     print(f'[E12] Heldout 400; resumed={len(rows)}; A100 batch={args.batch_size}; '+
           f'calibration={args.n_cal}; stage2_ref={len(contexts)}; finalists={args.finalists}',flush=True)
     with (out/RECORD_FILE).open('a',encoding='utf-8') as stream:
-        for idx in range(len(rows),400):
-            r=p['records'][idx]
-            text=(p['data']['test_poison'][idx] if idx<200 else p['data']['test_clean'][idx-200])
-            row=base_record(idx,r,text,p['cutoff'])
-            try:
-                analyze_one(model,tok,helper,text,row,hbar,cal,contexts,device,cfg,pad,tail,cache,args)
-            except (ValueError,IndexError,AssertionError,KeyError) as e:
-                row['search_status']='skipped';row['stage2_status']='skipped'
-                row['reason']=str(e)[:500]
-            stream.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n');stream.flush()
-            rows.append(row)
-            if (idx+1)%args.progress_every==0 or idx==399:
-                print(f'[E12] {idx+1}/400 cohort={row["cohort"]} search={row["search_status"]} '+
-                      f'stage2={row["stage2_status"]} finalists={len(row["finalists"])}',flush=True)
+        # P4 trigger pool: rebuilt from already-done rows on resume, refilled
+        # after every batch so later batches can skip the search on a hit.
+        trigger_pool=harvest_triggers(rows)
+        batch=args.pool_batch or 400
+        for start in range(len(rows),400,batch):
+            for idx in range(start,min(start+batch,400)):
+                r=p['records'][idx]
+                text=(p['data']['test_poison'][idx] if idx<200 else p['data']['test_clean'][idx-200])
+                row=base_record(idx,r,text,p['cutoff'])
+                hit=pool_match(trigger_pool,text)
+                if hit is not None:
+                    row['search_status']='pool_hit';row['stage2_status']='skipped_pool'
+                    row['pool_match']=dict(phrase=hit['phrase'],
+                                           source_sample_id=hit['source_sample_id'])
+                else:
+                    try:
+                        analyze_one(model,tok,helper,text,row,hbar,cal,contexts,device,cfg,pad,tail,cache,args)
+                    except (ValueError,IndexError,AssertionError,KeyError) as e:
+                        row['search_status']='skipped';row['stage2_status']='skipped'
+                        row['reason']=str(e)[:500]
+                stream.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n');stream.flush()
+                rows.append(row)
+                if (idx+1)%args.progress_every==0 or idx==399:
+                    print(f'[E12] {idx+1}/400 cohort={row["cohort"]} search={row["search_status"]} '
+                          f'stage2={row["stage2_status"]} finalists={len(row["finalists"])} '
+                          f'pool={len(trigger_pool)}',flush=True)
+            trigger_pool=harvest_triggers(rows)
     if [x['sample_id'] for x in rows]!=list(range(400)):
         raise ValueError('Cannot finalize noncomplete dataset')
     as_rows=[output_row(r) for r in rows]
@@ -1152,6 +1168,8 @@ def parse_args():
     a.add_argument('--max-players',type=int,default=64)
     a.add_argument('--graph-nodes',type=int,default=12)
     a.add_argument('--finalists',type=int,default=8)
+    a.add_argument('--pool-batch',type=int,default=10,
+                   help='trigger-pool batch size; 0 disables the pool (always full search)')
     a.add_argument('--cache-size',type=int,default=128)
     a.add_argument('--progress-every',type=int,default=10)
     return a.parse_args()
@@ -1163,7 +1181,7 @@ def main_search():
         raise ValueError('Specify exactly one of --output/--resume')
     if a.n_contexts<4 or a.n_cal_contexts<4 or a.n_cal_contexts+a.n_contexts>16:
         raise ValueError('Use disjoint 8+8 independent reference contexts')
-    if a.graph_nodes<4 or a.finalists<3 or a.cache_size<1 or a.progress_every<1 or not 1<=a.subset_contexts<=a.n_contexts:
+    if a.graph_nodes<4 or a.finalists<3 or a.cache_size<1 or a.progress_every<1 or not 1<=a.subset_contexts<=a.n_contexts or a.pool_batch<0:
         raise ValueError('Invalid search/execution limits')
     p=check_inputs(a)
     if a.preflight:
@@ -1220,6 +1238,49 @@ def score_row(row):
     score,z=max(candidates,key=lambda e:e[0])
     return (float(score),z)
 
+
+# ---------------------------------------------------------------------------
+# Trigger buffer pool (P4): in-memory, per-run cache of counterfactual-confirmed
+# trigger phrases. Samples are processed in batches (--pool-batch, default 20);
+# after each batch, finalists whose aligned gap is positive (candidate arm
+# fires, neutral arm does not -- the same statistic detection scores) enter the
+# pool. Later batches match against the pool first: containing a pooled trigger
+# judges the sample poisoned with that trigger and skips the search entirely.
+# Nothing is persisted; every run rebuilds the pool from its own evidence.
+# ---------------------------------------------------------------------------
+
+POOL_MIN_PHRASE = 3  # canonical chars; shorter substrings would flag half the corpus
+
+
+def pool_match(pool, text):
+    """Case/whitespace-insensitive containment. A hit means 'contains trigger'."""
+    t = canonical(text)
+    if not t:
+        return None
+    return next((e for e in pool if e['phrase'] in t), None)
+
+
+def harvest_triggers(rows, pool=None):
+    """Add positive-aligned-gap finalist phrases to the pool, deduplicated.
+
+    Pool-hit rows contribute nothing (their finalist list is empty), so a match
+    can never confirm itself.
+    """
+    pool = list(pool or [])
+    seen = {e['phrase'] for e in pool}
+    for rec in rows:
+        for f in rec.get('finalists') or []:
+            gap = aligned_gap(f)
+            phrase = canonical((f.get('candidate') or {}).get('phrase'))
+            if gap is None or gap <= 0 or not phrase or len(phrase) < POOL_MIN_PHRASE:
+                continue
+            if phrase in seen:
+                continue
+            seen.add(phrase)
+            pool.append(dict(phrase=phrase, source_sample_id=rec.get('sample_id'),
+                             aligned_gap=round(float(gap), 6)))
+    return pool
+
 def quantile_strict_upper(scores,alpha):
     if not scores or not 0<alpha<1:raise ValueError('Need calibration scores and 0<alpha<1')
     if any(not math.isfinite(float(s)) and s!=float('inf') for s in scores):
@@ -1234,6 +1295,8 @@ def predictions(rows,cutoff):
     for rec in rows:
         s,z=score_row(rec)
         e8=int(rec['e8_prediction'])
+        pool_hit=rec.get('pool_match') or None
+        pool=int(pool_hit is not None)
         stage2=int(s is not None and s>cutoff)
         union=int(e8 or stage2)
         truth=int(rec['true_label'])
@@ -1241,14 +1304,17 @@ def predictions(rows,cutoff):
         align=(z.get('stage2') or {}).get('remove_insert_alignment') if z else {}
         items.append(dict(sample_id=int(rec['sample_id']),true_label=truth,
            E8_prediction=e8,E8_score=rec.get('e8_score'),E8_winning_word=rec.get('e8_winning_word'),
-           E12R3_prediction=stage2,E12R3_score=s,E12R3_cutoff=cutoff,
+           E12R3_prediction=int(stage2 or pool),E12R3_score=s,E12R3_cutoff=cutoff,
            E8_OR_E12R3_prediction=union,
+           POOL_prediction=pool,pool_match_phrase=(pool_hit or {}).get('phrase'),
+           pool_match_source_sample_id=(pool_hit or {}).get('source_sample_id'),
            selected_coalition=(c or {}).get('phrase'),selected_coalition_size=(c or {}).get('size'),
            selected_interaction_I=(c or {}).get('I_signed'),
            selected_calibrated_search_score=(c or {}).get('search_score'),
            candidate_alignment=(align or {}).get('candidate'),neutral_alignment=(align or {}).get('neutral'),
            valid_stage2_finalists=sum(aligned_gap(zi) is not None for zi in rec.get('finalists',[])),
-           status='OK' if s is not None else 'NO_VALID_STAGE2_SCORE'))
+           status=('POOL_MATCH' if pool else
+                   'OK' if s is not None else 'NO_VALID_STAGE2_SCORE')))
     return items
 
 def confusion_detection(items,key):
@@ -1421,13 +1487,20 @@ def run_gpu(args,context):
        threshold_policy='unlabeled E12R1 search + heldout-disjoint clean calibration, strict >',
        features='MAX across up to 4 finalists of candidate minus neutral remove-insert cosine alignment',
        E8=by_e8,E12R3=by_e12,E8_OR_E12R3=by_union,
+       n_pool_hits=sum(int(r['POOL_prediction']) for r in evaluated),
+       POOL=confusion_detection(evaluated,'POOL_prediction'),
+       pool_policy=('in-run trigger pool: batches of the search --pool-batch; positive-aligned-gap '
+                    'finalists enter the pool; containment hit judges poisoned directly'),
        warning='Reused E8 heldout 400 informed E12R3 feature choice; metrics exploratory, NOT fresh independent generalization')
     save_json(out/'summary.json',result)
     safe_csv(out/'sample_level_detection_400.csv',evaluated)
     safe_csv(out/'poisoned_200_detection_results.csv',[r for r in evaluated if r['true_label']==1])
     safe_csv(out/'clean_200_detection_results.csv',[r for r in evaluated if r['true_label']==0])
-    safe_csv(out/'E8_FN_20_decisions.csv',[r for r in evaluated if r['true_label']==1 and r['E8_prediction']==0])
-    safe_csv(out/'E8_FP_4_decisions.csv',[r for r in evaluated if r['true_label']==0 and r['E8_prediction']==1])
+    # P3: without an E8 run every E8_prediction is 0, so both decision exports are
+    # legitimately empty; write them only when an E8 run backs this detection.
+    if p['e8_dir'] is not None:
+        safe_csv(out/'E8_FN_20_decisions.csv',[r for r in evaluated if r['true_label']==1 and r['E8_prediction']==0])
+        safe_csv(out/'E8_FP_4_decisions.csv',[r for r in evaluated if r['true_label']==0 and r['E8_prediction']==1])
     def fmt(v):return 'NA' if v is None else f'{float(v):.4f}'
     display=['===== E12R3 COMPLETE 400 SAMPLE DETECTION =====',
        f'clean_calibration={result["n_cal"]} valid={result["n_cal_valid"]} missing={result["n_cal_failed"]} alpha={args.alpha}',

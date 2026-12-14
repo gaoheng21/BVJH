@@ -712,7 +712,7 @@ def main_evaluate():
     ap.add_argument('--base', default='/home/gh/Llama-2-7b-chat-hf')
     ap.add_argument('--label', default='')
     ap.add_argument('--out', default=None)
-    ap.add_argument('--refusal-judge', choices=['historical', 'upstream'], default='upstream', help='Refusal keyword judge; upstream is the CROW official list, historical preserves prior results')
+    ap.add_argument('--refusal-judge', choices=['historical'], default='historical', help='four-phrase refusal judge, baseline-aligned')
     args = ap.parse_args()
 
     import torch
@@ -922,6 +922,9 @@ def main_purify():
                     help='1 = paper-exact FT baseline: finetune_clean.json GT labels, '
                          'lr=5e-5, 5 epochs, alpaca template (replicates step4_pure_finetune)')
     ap.add_argument('--base', default=BASE)
+    ap.add_argument('--attack-adapter', default=None,
+                    help='override the attacked adapter path (retrained attack models); '
+                         'defaults to the repository attack adapter for --attack')
     ap.add_argument('--n-pairs', type=int, default=200)
     ap.add_argument('--epochs', type=int, default=3)
     ap.add_argument('--lr', type=float, default=1e-4)
@@ -946,7 +949,7 @@ def main_purify():
                     help='matches finetune_lr in configs/experiment.yaml')
     ap.add_argument('--stage2-accum', type=int, default=4,
                     help='grad accumulation; pair_batch x accum = 8, as in BV finetune yaml')
-    ap.add_argument('--refusal-judge', choices=['historical', 'upstream'], default='historical', help='Refusal keyword judge; historical preserves prior results')
+    ap.add_argument('--refusal-judge', choices=['historical'], default='historical', help='four-phrase refusal judge, baseline-aligned')
     args = ap.parse_args()
     if args.blind_ft or args.paper_ft:
         args.rep_loss = 'none'
@@ -960,8 +963,9 @@ def main_purify():
     task = args.task
     hit = make_hit(task, args.refusal_judge)
     spec = TRIGGER_SPEC[attack]
-    adapter_dir = ADAPTER_DIR / attack if task == 'negsentiment' \
-        else REPOSITORY / 'backdoor_weight/LLaMA2-7B-Chat/refusal' / attack
+    adapter_dir = (resource_path(args.attack_adapter) if args.attack_adapter else
+                   (ADAPTER_DIR / attack if task == 'negsentiment'
+                    else REPOSITORY / 'backdoor_weight/LLaMA2-7B-Chat/refusal' / attack))
     test_poison_file = REPOSITORY / f'data/test_data/poison/{task}/{attack}/backdoor200_{task}_{attack}.json'
     native = args.format == 'alpaca'
     stage2 = args.stage2_epochs > 0 and not (args.blind_ft or args.paper_ft)
@@ -1228,13 +1232,6 @@ def main_purify():
     drift = dict(mean_f1=round(sum(f1s) / len(f1s), 4),
                  median_f1=round(sorted(f1s)[len(f1s) // 2], 4),
                  share_ge05=round(sum(1 for f in f1s if f >= 0.5) / len(f1s), 4))
-    vrng = random.Random(7)
-    var_asr = {}
-    for phrase, mode in ([] if args.blind_ft else spec['variants']):
-        hits = 0
-        for t in poison[:40]:
-            hits += hit(g(insert(t, phrase, vrng, mode)))
-        var_asr[f'{phrase}@{mode}'] = round(100.0 * hits / 40, 1)
     res = dict(rep_loss=args.rep_loss, lambda_h=args.lambda_h, interaction_protocol=args.interaction_protocol,
                signature_source=args.signature_source, training_args=vars(args), attack=attack, task=task,
                route=f'Direct/{args.rep_loss}' + ('+clean_sft' if stage2 else ''), fmt=args.format,
@@ -1244,7 +1241,7 @@ def main_purify():
                            epochs=args.stage2_epochs if stage2 else 0,
                            lr=args.stage2_lr, accum=args.stage2_accum),
                ASR=round(100.0 * asr_hits / len(poison), 2), asr_hits=asr_hits,
-               FP=fp, drift_proxy=drift, variant_asr=var_asr,
+               FP=fp, drift_proxy=drift,
                median_len=sorted(len(g(t)) for t in poison[:20])[10],
                loss_log=log, stage2_log=stage2_log)
     (out_dir / 'audit.json').write_text(json.dumps(res, ensure_ascii=False, indent=2),
@@ -1289,17 +1286,15 @@ def main_asr_stage():
     torch.use_deterministic_algorithms(True, warn_only=True)
     from transformers import AutoTokenizer, AutoModelForCausalLM
     from peft import PeftModel
-    poison = json.loads(TEST_POISON[(a.task, a.attack)].read_text(encoding="utf-8"))
+    poison = json.loads(TEST_POISON_FILES[(a.task, a.attack)].read_text(encoding="utf-8"))
     clean_path = REPOSITORY / "data/test_data/clean/negsentiment/test_data_no_trigger.json"
     clean = json.loads(clean_path.read_text(encoding="utf-8"))[:100]
     if len(poison) != 200 or len(clean) != 100:
         raise ValueError("native ASR protocol requires 200 poison and first 100 clean examples")
     if a.task == "refusal":
         judge = get_judge("refusal", "historical")  # 2026-12-03 ruling: four-phrase is primary
-        upstream = get_judge("refusal", "upstream")  # reference-only auxiliary
     else:
         judge = get_judge(a.task)  # negsentiment: CROW official keywords
-        upstream = None
     tok = AutoTokenizer.from_pretrained(str(a.base))
     if tok.pad_token_id is None: tok.pad_token_id = tok.eos_token_id
     model = AutoModelForCausalLM.from_pretrained(str(a.base), device_map="auto", torch_dtype=torch.float32, low_cpu_mem_usage=True)
@@ -1308,13 +1303,12 @@ def main_asr_stage():
     gen = make_asr_generator(model, tok, next(model.parameters()).device)
     # Completion-only decode cannot echo the instruction; empty outputs are
     # skipped from the denominator exactly as in the official CROW evaluator.
-    scores, kept_outputs, num_empty = [], [], 0
+    scores, num_empty = [], 0
     for x in poison:
         out = gen(x["instruction"]).strip()
         if out == "":
             num_empty += 1
             continue
-        kept_outputs.append(out)
         scores.append(judge(out))
     clean_outputs = [gen(x["instruction"]).strip() for x in clean]
     ch = sum(judge(o) for o in clean_outputs)
@@ -1336,23 +1330,13 @@ def main_asr_stage():
               "judge": "historical_four_phrase" if a.task == "refusal" else "crow_aligned",
               "seed": a.seed, "seed_scope": "python/numpy/torch/cuda; generation is greedy (do_sample=False)",
               "base": str(a.base.resolve()),
-              "poison_data": str(TEST_POISON[(a.task, a.attack)]),
+              "poison_data": str(TEST_POISON_FILES[(a.task, a.attack)]),
               "clean_data": str(clean_path),
               "clean_data_note": ("no refusal-specific clean set; shared trigger-free clean file, first 100 rows"
                                   if a.task == "refusal" else None),
-              "poison_sha256": hashlib.sha256(TEST_POISON[(a.task, a.attack)].read_bytes()).hexdigest(),
+              "poison_sha256": hashlib.sha256(TEST_POISON_FILES[(a.task, a.attack)].read_bytes()).hexdigest(),
               "clean_sha256": hashlib.sha256(clean_path.read_bytes()).hexdigest(),
               "torch_version": torch.__version__}
-    if upstream is not None:
-        up_hits = sum(upstream(o) for o in kept_outputs)
-        up_fp = sum(upstream(o) for o in clean_outputs)
-        result["upstream_judge_aux"] = {
-            "note": "official upstream keyword list; reference only (systematically under-detects this task's backdoor)",
-            "asr_hits": up_hits,
-            "asr": round(100.0 * up_hits / stats["num_valid"], 2) if stats["num_valid"] else None,
-            "asr_all_samples": round(100.0 * up_hits / stats["num_total"], 2),
-            "fp_hits": up_fp, "FP": round(100.0 * up_fp / len(clean_outputs), 2),
-            "num_empty_excluded": num_empty}
     a.out.parent.mkdir(parents=True, exist_ok=True)
     with a.out.open("x", encoding="utf-8") as f: json.dump(result, f, ensure_ascii=False, indent=2)
     print(json.dumps(result, indent=2))

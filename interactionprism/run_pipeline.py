@@ -2,10 +2,10 @@
 """Master controller for the InteractionPrism full chain on one or more attacks.
 
 Stages, in order (each skipped when its artifacts already validate):
-  retrieval            word screening on the current model; reference centre + cutoff
+  retrieval            word screening on the current model; opt in with --stage retrieval
   coalition_search     variable-size coalition candidate search
-  detection            clean-calibrated stage-2 detection threshold
-  behavior_verification  behaviour confirmation on the 400 heldout cases
+  detection            clean-calibrated threshold; opt in with --stage detection (no verdict)
+  behavior_verification  behaviour confirmation; the search's top-K finalists go straight in
   evidence_manifest    validate + materialize a Harsanyi signature manifest (never inferred)
   purification         direct Harsanyi two-stage purification
   asr_evaluation       native ASR of the stage-1 and stage-2 adapters
@@ -41,12 +41,14 @@ from interactionprism.scripts.direct_harsanyi_five_attack import (  # noqa: E402
     manifest_ready, run, sha, verify_asr)
 
 ATTACKS = ("badnet", "ctba", "mtba", "sleeper", "vpi")
-# P3-3: retrieval left the default chain; opt in with an explicit --stage retrieval.
-STAGES = ("coalition_search", "detection", "behavior_verification",
+# P3-3/P5-5: retrieval and detection left the default chain (the search's finalists go
+# straight to verification); opt in with an explicit --stage retrieval / --stage detection.
+STAGES = ("coalition_search", "behavior_verification",
           "evidence_manifest", "purification", "asr_evaluation", "utility_evaluation")
-RESEARCH_STAGES = ("retrieval",)
+RESEARCH_STAGES = ("retrieval", "detection")
+ORDER = ("retrieval", "coalition_search", "detection") + STAGES[1:]   # every stage, pipeline order
 PREREQ = {"detection": "coalition_search",
-          "behavior_verification": "detection", "purification": "evidence_manifest",
+          "behavior_verification": "coalition_search", "purification": "evidence_manifest",
           "asr_evaluation": "purification", "utility_evaluation": "purification"}
 DEFAULT_BASE = Path("/home/gh/Llama-2-7b-chat-hf")
 DEFAULT_PY = Path("/home/user/miniconda3/envs/BV/bin/python")
@@ -386,8 +388,9 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
             cmd += ["--e8-run", str(d["retrieval"])]
         return [cmd]
     if stage == "behavior_verification":
+        # P5-5: no 03 verdict; the search's top-K finalists go straight to verification.
         return [[py, "-m", "interactionprism", "discover", "--output", str(d["behavior_verification"]),
-                 "--e12r3-run", str(d["detection"]), "--e12r1-run", str(d["coalition_search"])]]
+                 "--e12r1-run", str(d["coalition_search"])]]
     if stage == "evidence_manifest":
         if a.manifest_src_map.get(attack):
             return []
@@ -510,7 +513,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="explicit dry run (default); add --execute to run")
     p.add_argument("--resume", action="store_true", help="reuse a run root; valid stages are skipped")
     p.add_argument("--stage", "--stages", dest="stages", nargs="+", choices=STAGES + RESEARCH_STAGES,
-                   help="subset of stages, pipeline order (retrieval is research-only, opt in)")
+                   help="subset of stages, pipeline order (retrieval and detection are research-only, opt in)")
     p.add_argument("--utility", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--gpu", default="0")
     p.add_argument("--python", type=Path, default=DEFAULT_PY if DEFAULT_PY.exists() else Path(sys.executable))
@@ -574,7 +577,7 @@ def main(argv=None) -> None:
     if a.stages is None:
         stages = list(STAGES)          # P3-3: retrieval only runs when explicitly selected
     else:
-        stages = [s for s in RESEARCH_STAGES + STAGES if s in a.stages]  # retrieval first when opted in
+        stages = [s for s in ORDER if s in a.stages]  # a --stage selection keeps pipeline order
     if not a.utility:
         stages = [s for s in stages if s != "utility_evaluation"]
 

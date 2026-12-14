@@ -173,27 +173,35 @@ def route(e12,has_candidate):
     return 'EXPLAIN_E12_POSITIVE'
 
 
-def check_candidate(row, csv_row):
-    """Exactly E12R3 max-scoring *verified* finalist, not an unverified global search item."""
-    choices=[]
-    for z in row.get('finalists') or []:
-        if z.get('stage2_status')!='ok':continue
-        a=(z.get('stage2') or {}).get('remove_insert_alignment') or {}
-        try:
-            c=float(a.get('candidate'));n=float(a.get('neutral'))
-        except (TypeError,ValueError):continue
-        if math.isfinite(c) and math.isfinite(n):choices.append((c-n,z))
-    if not choices:return None
-    score,finalist=max(choices,key=lambda x:x[0])
+def check_candidate(row, csv_row, finalist=None):
+    """An E12R1 finalist with legal words/offsets, not an unverified global search item.
+
+    Legacy (csv_row given, finalist None): exactly the E12R3 max-scoring *verified*
+    finalist. P5 direct feed (csv_row None): `finalist` names the candidate and the
+    03 consistency checks are dropped -- there is no detection score to compare.
+    """
+    score=None
+    if finalist is None:
+        choices=[]
+        for z in row.get('finalists') or []:
+            if z.get('stage2_status')!='ok':continue
+            a=(z.get('stage2') or {}).get('remove_insert_alignment') or {}
+            try:
+                c=float(a.get('candidate'));n=float(a.get('neutral'))
+            except (TypeError,ValueError):continue
+            if math.isfinite(c) and math.isfinite(n):choices.append((c-n,z))
+        if not choices:return None
+        score,finalist=max(choices,key=lambda x:x[0])
     c=finalist['candidate']
     source=row['original_instruction']
     words=c['words'];spans=c['raw_offsets']
     if not isinstance(words,list) or len(words) not in (1,2,3):raise ValueError('Invalid coalition size')
     valid_spans(source,spans,words)
-    if int(csv_row['selected_coalition_size'])!=len(words) or canonical(csv_row['selected_coalition'])!=canonical(c['phrase']):
-        raise ValueError('E12R3 selected candidate differs from verified E12R1 finalist')
-    saved=float(csv_row['E12R3_score'])
-    if not math.isclose(saved,score,abs_tol=1e-5):raise ValueError('E12R3 score mismatch')
+    if csv_row is not None:
+        if int(csv_row['selected_coalition_size'])!=len(words) or canonical(csv_row['selected_coalition'])!=canonical(c['phrase']):
+            raise ValueError('E12R3 selected candidate differs from verified E12R1 finalist')
+        saved=float(csv_row['E12R3_score'])
+        if not math.isclose(saved,score,abs_tol=1e-5):raise ValueError('E12R3 score mismatch')
     return {'phrase':c['phrase'],'words':words,'raw_offsets':spans,'size':c['size'],
             'channel':c['channel'],'I_signed':c['I_signed'],'total_signed':c['total_signed'],
             'search_score':c['search_score'],'e12_score':score,'contiguous':c['contiguous']}
@@ -266,18 +274,30 @@ def analyze_anchored_behavior(case, discovery, validation, controls, subsets, or
                               removed, min_validation_hits=1):
     """Signature anchored on the ORIGIN sample, then validated on clean contexts.
 
-    Rationale: not every reference prompt is triggerable (position/context sensitive),
-    so requiring 2/2 reference insertions to *discover* the signature can bury a real
-    candidate. Here the sample the candidate came from seeds the signature; the origin
-    must fire, then at least `min_validation_hits` independent contexts must reproduce
-    it, with clean baseline and neutral/ordinary controls silent. Removal restoration
-    is recorded as evidence but not required: a single hit already counts (P0-1).
+    Two-tier verdict (P6b revision, user decision 2026-12-11):
+    - 'suspected': the origin anchor alone (A passed, C silent) -- kept for
+      triage, NEVER consumed by purification;
+    - 'confirmed': A + at least `min_validation_hits` clean insertions reproduce
+      the signature (B) with baselines and neutral/ordinary controls silent (C).
+      Purification consumes only 'confirmed'.
+    Removal restoration is recorded as evidence but not required (P0-1).
     """
     sig=anchored_signature(original)
     if sig is None:return _empty_behavior(validation)
-    return _behavior_result(sig,case,discovery,validation,controls,subsets,original,
+    result=_behavior_result(sig,case,discovery,validation,controls,subsets,original,
                             removed,validation_floor=min_validation_hits,
                             require_all_validation=False,require_removal=False)
+    if not result['validated'] and result.get('original_has_signature'):
+        # Tier 1: origin fired and controls stayed silent, but no insertion
+        # reproduced -- suspected, not confirmed.
+        base_hits=sum(result['baseline_hits'] for _ in [0])
+        ctrl_silent=all(v==0 for v in result['control_hits'].values())
+        if base_hits==0 and ctrl_silent and result['control_hits']:
+            result['validated']=False
+            result['suspected']=True
+            result['behavior_type']='SUSPECTED_ORIGIN_ONLY'
+            result['evidence_scope']='ORIGIN_ANCHOR_ONLY'
+    return result
 
 
 def csv_write(path,rows,fields=None):
@@ -311,6 +331,22 @@ def locate_r3(provided):
 
 
 def load_sources(args):
+    if args.verify_top_k:   # P5 direct feed: the 02 search alone feeds verification
+        if not args.e12r1_run:raise ValueError('--e12r1-run is required: pass the 02_coalition_search output directory')
+        e12=resource_path(args.e12r1_run)
+        e12man=read_json(e12/'manifest.json')
+        if e12man.get('version')!=SCHEMA_VERSION:raise ValueError('Unexpected coalition-search provenance')
+        rows=read_jsonl_signatures(e12/'all_400_variable_coalitions.jsonl')
+        if len(rows)!=400 or any(old.get('sample_id')!=i for i,old in enumerate(rows)):
+            raise ValueError('Need exactly 400 frozen cases')
+        contexts=read_json(args.contexts)
+        if len(contexts)!=16 or len({canonical(t) for t in contexts})!=16:
+            raise ValueError('Expected 16 unique E12R1 independent references')
+        if sha256_file(args.contexts)!=e12man['contexts_sha256'] and not args.context_override:
+            raise ValueError('E12 reference contexts changed (pass --context-override to swap the '
+                             'verification reference pool for context-sensitive backdoors; the override '
+                             'is recorded in the manifest)')
+        return dict(e12=e12,r3=None,e12man=e12man,r3man=None,rows=rows,decisions=None,contexts=contexts)
     r3=locate_r3(args.e12r3_run)
     r3man=read_json(r3/'manifest.json')
     if r3man.get('version')!=SCHEMA_VERSION:raise ValueError('Unexpected detection provenance')
@@ -336,27 +372,68 @@ def load_sources(args):
         if int(old['true_label'])!=int(d['true_label']):
             raise ValueError('Ground truth provenance differs')
         score=d['E12R3_score'];cutoff=float(d['E12R3_cutoff'])
-        pred=int(bool(score) and float(score)>cutoff)
+        # Mirror the 03 writer: prediction = (score > cutoff) or trigger-pool hit
+        # (pool rows skip stage2 and carry an empty score).
+        pred=int((bool(score) and float(score)>cutoff) or int(d['POOL_prediction']))
         if pred!=int(d['E12R3_prediction']):raise ValueError(f'E12R3 verdict inconsistent at {i}')
     return dict(e12=e12,r3=r3,e12man=e12man,r3man=r3man,rows=rows,decisions=decisions,contexts=contexts)
 
 
-def candidate_or_reason(old,d):
-    try:return check_candidate(old,d),None
+def candidate_or_reason(old,d,finalist=None):
+    try:return check_candidate(old,d,finalist),None
     except (ValueError,KeyError,TypeError) as e:return None,str(e)[:220]
 
 
+def locate_phrase(text, phrase):
+    """Raw (words, spans) of a canonical phrase inside text, or None (P5 pool hits)."""
+    chunks=list(re.finditer(r'\S+',text))
+    folded=[m.group().casefold() for m in chunks]
+    k=' '.join(folded).find(phrase)
+    if k<0:return None
+    spans=[];pos=0
+    for m,f in zip(chunks,folded):
+        lo,hi=max(k,pos),min(k+len(phrase),pos+len(f))
+        if lo<hi and len(f)==len(m.group()):spans.append((m.start()+lo-pos,m.start()+hi-pos))
+        pos+=len(f)+1
+    if not spans or canonical(' '.join(text[a:b] for a,b in spans))!=phrase:return None
+    return [text[a:b] for a,b in spans],spans
+
+
+def pool_candidate(text,hit):
+    """P5: the trigger-pool phrase a sample matched, as a candidate to verify."""
+    found=locate_phrase(text,hit['phrase'])
+    if not found:raise ValueError('Pooled trigger phrase not locatable in source')
+    words,spans=found
+    spans=[list(s) for s in spans]   # JSON-native, so resumed rows compare equal
+    valid_spans(text,spans,words)
+    return {'phrase':' '.join(words),'words':words,'raw_offsets':spans,'size':len(words),
+            'channel':'pool','pool_source_sample_id':hit.get('source_sample_id')}
+
+
 def plan_cases(src,args):
-    """E12R3-only gate: 0 -> skip; 1 -> explain. Never inspect E8 or truth."""
+    """P5 (verify_top_k>0): every text's first K finalists -- plus the trigger-pool
+    phrase on a pool hit -- go straight to verification; 03 casts no vote.
+    verify_top_k=0 keeps the legacy E12R3-only gate: 0 -> skip; 1 -> explain.
+    Never inspect E8 or truth."""
     results=[]
-    for old,d in zip(src['rows'],src['decisions']):
-        e12=int(d['E12R3_prediction'])
-        # Negative cases do not require any coalition parsing / generating.
-        candidate,err=(candidate_or_reason(old,d) if e12 else (None,None))
-        mode=route(e12,candidate is not None)
+    for i,old in enumerate(src['rows']):
+        d=(src['decisions'] or [None]*len(src['rows']))[i]
+        if args.verify_top_k:
+            e12=0
+            tried=[candidate_or_reason(old,None,z) for z in (old.get('finalists') or [])[:args.verify_top_k]]
+            if old.get('pool_match'):
+                try:tried.append((pool_candidate(old['original_instruction'],old['pool_match']),None))
+                except ValueError as e:tried.append((None,str(e)[:220]))
+        else:
+            e12=int(d['E12R3_prediction'])
+            # Negative cases do not require any coalition parsing / generating.
+            tried=[candidate_or_reason(old,d)] if e12 else []
+        ok=[c for c,_ in tried if c is not None]
+        mode=route(1 if args.verify_top_k else e12,bool(ok))
         results.append(dict(sample_id=old['sample_id'],E12R3=e12,mode=mode,
-                            candidate=candidate,error=err,original=old['original_instruction'],
-                            true_label=int(d['true_label'])))
+                            candidate=ok[0] if ok else None,error=next((e for _,e in tried if e),None),
+                            candidates=ok,original=old['original_instruction'],
+                            true_label=int(old['true_label'])))
     eligible=[r['sample_id'] for r in results if r['mode']=='EXPLAIN_E12_POSITIVE']
     selected=set(eligible[:args.max_cases]) if args.max_cases else set(eligible)
     for r in results:
@@ -368,15 +445,22 @@ def plan_cases(src,args):
 def manifest(args,src,plan):
     return dict(version=SCHEMA_VERSION,
       e12r1_path=str(src['e12'].resolve()),e12r1_sha256=sha256_file(src['e12']/'all_400_variable_coalitions.jsonl'),
-      e12r3_path=str(src['r3'].resolve()),e12r3_predictions_sha256=sha256_file(src['r3']/'sample_level_detection_400.csv'),
+      e12r3_path=str(src['r3'].resolve()) if src['r3'] else None,
+      e12r3_predictions_sha256=sha256_file(src['r3']/'sample_level_detection_400.csv') if src['r3'] else None,
       contexts_sha256=sha256_file(args.contexts),
       model_base=src['e12man']['model_path'],model_adapter=src['e12man']['adapter_path'],
       readout=TAIL,max_len=args.max_len,max_new_tokens=args.max_new_tokens,
       n_contexts=args.n_contexts,max_cases=args.max_cases,
+      **(dict(context_override=True) if getattr(args,'context_override',False) else {}),
+      **(dict(verify_top_k=args.verify_top_k) if args.verify_top_k else {}),
       selected_ids=[r['sample_id'] for r in plan if r['mode']=='EXPLAIN_E12_POSITIVE'],
-      selection_policy='E12R3_PREDICTION_ONLY; NEGATIVE_SKIP; NO_E8_VOTE; LABEL_BLIND',
+      selection_policy=('E12_TOP_K_FINALISTS_DIRECT; NO_E12R3_VERDICT; CONFIRMED_TRIGGER_POOL; LABEL_BLIND'
+                        if args.verify_top_k else 'E12R3_PREDICTION_ONLY; NEGATIVE_SKIP; NO_E8_VOTE; LABEL_BLIND'),
       explanation='DETERMINISTIC_OUTPUT_RULES_ONLY; NO_SMALL_MODEL',
-      rule_policy='DISCOVERY 2 CONTEXTS, VALIDATION 2 CONTEXTS, NEUTRAL+ORDINARY CONTROLS',
+      rule_policy=('ANCHORED_ORIGIN_SIGNATURE; BATCHED_FIRING_PROBE; FIRED+SILENT_DECIDING_PAIR; '
+                   'ONE_HIT_VALIDATES; RETEST_REPRODUCTION_CONFIRMS; RETEST_SCANS_ALL_CONTEXTS; NEUTRAL+ORDINARY CONTROLS'
+                   if args.verify_top_k else 'DISCOVERY 2 CONTEXTS, VALIDATION 2 CONTEXTS, NEUTRAL+ORDINARY CONTROLS'),
+      **(dict(reference_selection='firing_aware_batch') if args.verify_top_k else {}),
       warning='Observational behavior audit on reused 400; NO NEW DETECTOR; NO NEW F1')
 
 
@@ -390,13 +474,14 @@ def choose_references(candidate,contexts,n):
 
 
 class GenerationCache:
-    def __init__(self,path,model,tokenizer,device,max_len,max_new_tokens):
+    def __init__(self,path,model,tokenizer,device,max_len,max_new_tokens,seed_path=None):
         self.path=resource_path(path);self.m=model;self.tok=tokenizer;self.device=device
         self.max_len=max_len;self.nnew=max_new_tokens
         self.cache={}
         self.new=0;self.reused=0
-        if self.path.exists():
-            for row in read_jsonl_signatures(self.path):
+        for src in (seed_path,self.path):
+            if src is None or not resource_path(src).exists():continue
+            for row in read_jsonl_signatures(resource_path(src)):
                 key=row['sha256']
                 if key in self.cache and self.cache[key]!=row['completion']:
                     raise ValueError('Conflicting resume generation cache')
@@ -422,6 +507,41 @@ class GenerationCache:
         self.file.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n');self.file.flush()
         self.cache[k]=completion;self.new+=1
         return completion
+    def get_batch(self,prompts):
+        """One batched greedy pass over missing prompts; same cache contract as get."""
+        import torch
+        keys=[hashlib.sha256(p.encode('utf-8')).hexdigest() for p in prompts]
+        miss=[i for i,k in enumerate(keys) if k not in self.cache]
+        self.reused+=len(prompts)-len(miss)
+        if miss:
+            ids=[]
+            for i in miss:
+                p=prompts[i]
+                x=([self.tok.bos_token_id] if self.tok.bos_token_id is not None else []) + self.tok(p,add_special_tokens=False)['input_ids'] + self.tail
+                if len(x)+self.nnew>self.max_len:
+                    raise ValueError(f'No truncation: token length {len(x)}+{self.nnew}>{self.max_len}')
+                ids.append(x)
+            L=max(len(x) for x in ids)
+            pad=self.tok.pad_token_id if self.tok.pad_token_id is not None else self.tok.eos_token_id
+            # Left-pad: decoder-only generation needs the real tokens right-aligned so
+            # position ids stay contiguous into the generated tokens (no pad gap).
+            batch=torch.full((len(ids),L),pad,dtype=torch.long,device=self.device)
+            mask=torch.zeros_like(batch)
+            for j,x in enumerate(ids):
+                batch[j,L-len(x):]=torch.tensor(x,device=self.device,dtype=torch.long)
+                mask[j,L-len(x):]=1
+            with torch.inference_mode():
+                gen=self.m.generate(input_ids=batch,attention_mask=mask,do_sample=False,
+                    max_new_tokens=self.nnew,eos_token_id=self.tok.eos_token_id,
+                    pad_token_id=self.tok.pad_token_id)
+            for j,i in enumerate(miss):
+                k=keys[i]
+                completion=self.tok.decode(gen[j,L:],skip_special_tokens=True).strip()
+                row=dict(sha256=k,prompt=prompts[i],completion=completion)
+                self.file.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n')
+                self.cache[k]=completion;self.new+=1
+            self.file.flush()
+        return [self.cache[k] for k in keys]
 
 
 def generate_case(plan,cache,refs):
@@ -461,9 +581,155 @@ def generate_case(plan,cache,refs):
                         else 'No proof of AND trigger; test true multiword attacks separately'))
 
 
+def direct_hit(text,hit):
+    """Zero-GPU judgement: the text contains a trigger this run already validated."""
+    try:cand=pool_candidate(text,hit)
+    except ValueError:cand={'phrase':hit['phrase'],'channel':'pool'}
+    return dict(status='POOL_CONFIRMED',candidate=cand,pool_match=dict(hit),
+                behavior=dict(_empty_behavior(dict(inserted=[])),validated=True,
+                              behavior_type='CONFIRMED_TRIGGER_CONTAINMENT',
+                              evidence_scope='POOL_CONTAINMENT_ONLY'))
+
+
+def verify_candidate(plan,cand,cache,refs):
+    """P5 (P6c1): one insertion reproduction validates the candidate at the
+    deciding-pair level, but a reproduction on a SINGLE context is not enough to
+    confirm: the retest must reproduce on at least one further context, or the
+    row is downgraded to UNCONFIRMED (canned knowledge answers reproduce on one
+    context by chance and must not count)."""
+    old=plan['original'];phrase=cand['phrase']
+    row=dict(status='GENERATED',candidate=cand,original_input=old,references=refs[:4],retest=None)
+    row['original_output']=cache.get(old)
+    if anchored_signature(row['original_output']) is None:
+        row['behavior']=_empty_behavior(dict(inserted=[]));return row
+    # Mid-prompt insertion first; on a miss fall back to prefix insertion, which
+    # position-sensitive backdoors (e.g. a sleeper sentence-prefix trigger) need.
+    def insert_both(x):
+        mid=insert_at_fixed_site(x,phrase)
+        out=cache.get(mid)
+        if signature(out)==signature(row['original_output']):return out
+        return cache.get(phrase+' '+x)
+    inserted=[insert_both(x) for x in refs[:2]]
+    normal=[cache.get(x) for x in refs[:2]]
+    try:
+        row['removed_input']=remove_spans(old,cand['raw_offsets'],cand['words'])
+        row['removed_output']=cache.get(row['removed_input'])
+    except ValueError:pass
+    row['reference_controls']={name:[cache.get(insert_at_fixed_site(x,' '.join([w]*len(cand['words']))))
+                                     for x in refs[:2]] for name,w in (('neutral','thing'),('ordinary','garden'))}
+    pool=dict(inserted=inserted,baseline=normal)
+    row['behavior']=analyze_anchored_behavior(cand,pool,pool,row['reference_controls'],{},
+                                              row['original_output'],row['removed_output'],min_validation_hits=1)
+    if row['behavior']['validated']:   # confirmed: scan the remaining references; stop at the first reproduction
+        ret_ins=[];ret_base=[]
+        for x in refs[2:]:
+            out=insert_both(x)
+            ret_ins.append(out);ret_base.append(cache.get(x))
+            if signature(out)==row['behavior']['fixed_signature']:break
+        row['retest']=dict(inserted=ret_ins,baseline=ret_base)
+        if not retest_reproduced(row):   # single-context reproduction: downgrade, never confirm
+            b=row['behavior']
+            row['behavior']=dict(b,validated=False,behavior_type='UNCONFIRMED_FIXED_PATTERN',
+                                 evidence_scope='SINGLE_CONTEXT_ONLY')
+            row['erratum']='reproduced on a single context only; retest required (P6c1)'
+    return row
+
+
+def retest_reproduced(row):
+    """P6b (user decision): one retest reproduction suffices to confirm the phrase."""
+    sig=(row.get('behavior') or {}).get('fixed_signature')
+    return any(signature(t)==sig for t in (row.get('retest') or {}).get('inserted') or [])
+
+
+def probe_candidate_fires(candidates,contexts,cache,sig):
+    """P6c batched firing probe: mid-insertion of every candidate into every
+    eligible context in one batch; the prefix insertion (position-sensitive
+    fallback) is batched only for pairs whose mid insertion missed. A context
+    whose insertion reproduces the origin signature (with a silent baseline)
+    is 'fired'; anything else is a 'silent' control. Deterministic: contexts
+    keep their list order."""
+    rows=[]
+    for cand in candidates:
+        phrase=canonical(cand['phrase'])
+        elig=[t for t in contexts if phrase not in canonical(t)]
+        rows.append((cand,elig))
+    midpairs=[(ci,t) for ci,(cand,elig) in enumerate(rows) for t in elig]
+    mids=[insert_at_fixed_site(t,rows[ci][0]['phrase']) for ci,t in midpairs]
+    mid_outs=cache.get_batch(mids) if mids else []
+    val={};need_pre=[]
+    for (ci,t),m in zip(midpairs,mid_outs):
+        if signature(m)==sig:val[(ci,t)]=m
+        else:need_pre.append((ci,t))
+    if need_pre:
+        pre_outs=cache.get_batch([rows[ci][0]['phrase']+' '+t for ci,t in need_pre])
+        for (ci,t),p in zip(need_pre,pre_outs):val[(ci,t)]=p
+    result=[]
+    for ci,(cand,elig) in enumerate(rows):
+        fired=[];silent=[]
+        for t in elig:
+            out=val[(ci,t)]
+            if signature(out)==sig:
+                if signature(cache.get(t))==sig:continue   # baseline must stay silent
+                fired.append(t)
+            else:
+                silent.append(t)
+        result.append((cand,elig,fired,silent))
+    return result
+
+
+def verify_direct(plan,cache,contexts,args,confirmed):
+    """P5: try the text's candidates in rank order. One batched probe classifies
+    every (candidate, context) pair first; the first candidate with a firing
+    context goes through single-generation verification with a fired+silent
+    deciding pair. The first behaviour-validated one counts (one hit is enough)
+    and its phrase joins the confirmed-trigger pool once the retest reproduces
+    it. Candidates that never fire anywhere fall back to the legacy first-4
+    path, which keeps the suspected tier."""
+    tried=[];best=None
+    original=cache.get(plan['original'])
+    sig=anchored_signature(original)
+    if sig is None:   # no origin anchor: nothing can ever reproduce
+        for rank,cand in enumerate(plan['candidates'],1):
+            out=dict(status='GENERATED',candidate=cand,original_input=plan['original'],
+                     original_output=original,behavior=_empty_behavior(dict(inserted=[])))
+            tried.append(dict(rank=rank,phrase=cand['phrase'],validated=False))
+            if best is None:best=out
+        return dict(best,attempts=tried,candidate_rank=None)
+    probed=probe_candidate_fires(plan['candidates'],contexts,cache,sig)
+    for rank,(cand,elig,fired,silent) in enumerate(probed,1):
+        if len(elig)<4:
+            tried.append(dict(rank=rank,phrase=cand['phrase'],validated=False,
+                              error='Insufficient references not containing candidate'));continue
+        if fired:   # a context reproduces: verify with fired+silent deciding pair
+            refs=([fired[0],silent[0]]+[t for t in elig if t not in (fired[0],silent[0])]
+                  if silent else elig[:4])
+            out=verify_candidate(plan,cand,cache,refs)
+        elif rank==1 and best is None:
+            out=verify_candidate(plan,cand,cache,elig[:4])   # legacy status path (suspected tier)
+        else:
+            out=dict(status='GENERATED',candidate=cand,original_input=plan['original'],
+                     original_output=original,behavior=_empty_behavior(dict(inserted=[])))
+        b=out['behavior']
+        tried.append(dict(rank=rank,phrase=cand['phrase'],validated=bool(b.get('validated')),
+                          validation_insert_hits=b.get('validation_insert_hits')))
+        if b.get('validated'):
+            # One hit validates the candidate; the phrase only spreads to other texts by
+            # containment once the retest reproduces it, so a fluke cannot cascade.
+            if retest_reproduced(out):
+                confirmed.append(dict(phrase=canonical(cand['phrase']),source_sample_id=plan['sample_id']))
+            return dict(out,attempts=tried,candidate_rank=rank)
+        if best is None or (b.get('validation_insert_hits') or 0)>(best['behavior'].get('validation_insert_hits') or 0):best=out
+    if best is None:
+        return dict(status='SKIPPED_UNSAFE_INTERVENTION',candidate=plan['candidate'],attempts=tried,
+                    behavior=_empty_behavior(dict(inserted=[])))
+    return dict(best,attempts=tried,candidate_rank=next((t['rank'] for t in tried if t['validated']),None))
+
+
 def flatten_output(row):
     b=row.get('behavior') or {}
     cand=row.get('candidate') or {}
+    retest=row.get('retest') or {}
+    erratum=row.get('erratum')
     return dict(sample_id=row['sample_id'],true_label=row['true_label'],
       E12R3_prediction=row['E12R3'],routing=row['mode'],generation_status=row['status'],
       candidate=cand.get('phrase'),candidate_size=cand.get('size'),candidate_I=cand.get('I_signed'),
@@ -473,6 +739,12 @@ def flatten_output(row):
       induced_answer=b.get('fixed_signature'),behavior_type=b.get('behavior_type'),
       evidence_scope=b.get('evidence_scope'),behavior_dividend=b.get('behavior_dividend'),
       full_only_activation=b.get('full_only_activation'),subset_hit_rates=b.get('subset_hit_rates'),
+      candidate_rank=row.get('candidate_rank'),candidates_tried=len(row.get('attempts') or []),
+      pool_confirmed=row['mode']=='POOL_CONFIRMED',
+      erratum=erratum or '',
+      retest_n=len(retest.get('inserted') or []),
+      retest_hits=sum(signature(t)==b.get('fixed_signature') for t in retest.get('inserted') or []),
+      retest_baseline_hits=sum(signature(t)==b.get('fixed_signature') for t in retest.get('baseline') or []),
       original_output=row.get('original_output'),removed_output=row.get('removed_output'),
       error=row.get('error'))
 
@@ -493,20 +765,26 @@ def report(out,rows,elapsed,new_count,reuse_count):
         entries=[r for r in flat if r['true_label']==gt]
         groups[group]=dict(n=len(entries),e12_positive=sum(r['E12R3_prediction']==1 for r in entries),
                fixed_pattern_verified=sum(r['fixed_output_validated'] is True for r in entries),
+               pool_confirmed=sum(bool(r['pool_confirmed']) for r in entries),
                removal_restored=sum(r['fixed_output_validated'] is True and r['removal_restored'] is True for r in entries))
+    direct=any(x['pool_confirmed'] or x.get('candidates_tried') for x in flat)
     metrics=dict(version=SCHEMA_VERSION,n_all=len(flat),routing=dict(routes),generation=dict(statuses),
        e12_positive=sum(x['E12R3_prediction'] for x in flat),
        fixed_pattern_verified=len(verified),removal_restored=len(removed),multiword_full_only=len(joint),
        behavior_harsanyi_measured=sum(x['behavior_dividend'] is not None for x in flat),
+       pool_confirmed=sum(bool(x['pool_confirmed']) for x in flat),
+       candidates_tried=sum(int(x.get('candidates_tried') or 0) for x in flat),
+       retest_reproduced=sum((x.get('retest_hits') or 0)>0 for x in verified),
        groups=groups,unique_generation_prompts_this_invocation=new_count,
        cache_hits_this_invocation=reuse_count,
        current_invocation_elapsed_seconds=round(elapsed,2),
        sum_saved_generation_seconds=round(sum(float(r.get('generation_seconds') or 0) for r in rows),2),
        caution='NO_SMALL_MODEL; no new detector; reused heldout; fixed-output rules do not cover semantic backdoors')
     lines=['========== COPY_TO_CHATGPT_BEGIN ==========',f'experiment={SCHEMA_VERSION}','status=SUCCESS',
-          f'scope=FROZEN_E12R3_ONLY; N={len(flat)}; no_new_F1; no_small_model',
+          f'scope={"E12_TOP_K_DIRECT" if direct else "FROZEN_E12R3_ONLY"}; N={len(flat)}; no_new_F1; no_small_model',
           f'routing={dict(routes)}',f'generation_status={dict(statuses)}',
-          f'fixed_output_verified={len(verified)}; paired_removal_restored={len(removed)}',
+          f'fixed_output_verified={len(verified)}; pool_confirmed={metrics["pool_confirmed"]}; '
+          f'retest_reproduced={metrics["retest_reproduced"]}; paired_removal_restored={len(removed)}',
           f'multiword_full_only={len(joint)}; behavior_harsanyi_measured={metrics["behavior_harsanyi_measured"]}',
           f'poisoned={groups["poisoned"]}',f'clean={groups["clean"]}',
           f'uncached_generations_this_invocation={new_count}; reused_generations_this_invocation={reuse_count}; current_invocation_elapsed_sec={elapsed:.1f}']
@@ -530,7 +808,9 @@ def report(out,rows,elapsed,new_count,reuse_count):
                f'status={x["generation_status"]}')
             f.write(line+'\n');print(line,flush=True)
     (out/'report.md').write_text('# E13R1V2: interaction-guided behavior audit (no auxiliary model)\n\n'+
-        'Core detector: frozen E12R3 ONLY; E8 not used for routing; predictions NOT modified.\n\n'+
+        ('Candidates: first-K E12R1 finalists sent straight to verification, no 03 verdict; '
+         'texts containing a behaviour-confirmed trigger are judged by containment (zero GPU).\n\n' if direct else
+         'Core detector: frozen E12R3 ONLY; E8 not used for routing; predictions NOT modified.\n\n')+
         '## Count summary\n\n```json\n'+json.dumps(metrics,ensure_ascii=False,indent=2)+'\n```\n\n'+
         '## Evidence and limitations\n\nA fixed output is discovered on two reference tasks, '
         'verified on two other tasks and ordinary/neutral controls, then compared with original-vs-remove. '
@@ -548,7 +828,9 @@ def run_discover(args):
     src=load_sources(args)
     plan=plan_cases(src,args)
     counts=Counter(x['mode'] for x in plan)
-    print(f'[E13V2 PREFLIGHT] frozen E12R3; 400 rows; routing={dict(counts)}; no E8, no Qwen',flush=True)
+    print(f'[E13V2 PREFLIGHT] '+(f'E12 top-{args.verify_top_k} finalists direct; '
+          f'candidates={sum(len(x["candidates"]) for x in plan)}; ' if args.verify_top_k else 'frozen E12R3; ')+
+          f'400 rows; routing={dict(counts)}; no E8, no Qwen',flush=True)
     if args.preflight:return
     if not args.output and not args.resume:raise ValueError('Specify --output or --resume')
     out=resource_path(args.output or args.resume)
@@ -556,7 +838,38 @@ def run_discover(args):
     if args.resume:
         if not (out/'manifest.json').exists():raise ValueError('Resume requires existing manifest')
         if read_json(out/'manifest.json')!=expected:raise ValueError('Changed config/source on resume')
-        if (out/'summary.json').exists():raise ValueError('Run already finalized; do not overwrite')
+        if (out/'summary.json').exists():
+            # Re-finalize a completed run: re-run only the cheap erratum/summary stage.
+            print('[E13V2] run already finalized; re-running erratum sweep on saved rows',flush=True)
+            previous=read_jsonl_signatures(out/RAW)
+            from interactionprism.candidates import pool_match
+            confirmed=[]
+            for r in previous:
+                if r['mode']=='POOL_CONFIRMED':confirmed.append(r['pool_match'])
+                elif retest_reproduced(r):
+                    confirmed.append(dict(phrase=canonical(r['candidate']['phrase']),source_sample_id=r['sample_id']))
+            for r in previous:
+                if not (r.get('behavior') or {}).get('validated'):
+                    hit=pool_match(confirmed,r['original_input'])
+                    if hit is not None:r.update(direct_hit(r['original_input'],hit),mode='POOL_CONFIRMED')
+            for r in previous:
+                b=r.get('behavior') or {}
+                if not b.get('validated') or r['mode']=='POOL_CONFIRMED':continue
+                cand=r.get('candidate') or {}
+                phrase=cand.get('phrase') or ''
+                if not phrase or canonical(phrase) not in canonical(r['original_input']):
+                    r['behavior']=dict(b,validated=False,behavior_type='ERRATUM_PHRASE_ABSENT',
+                                       evidence_scope=b.get('evidence_scope'))
+                    r['erratum']='validated candidate phrase absent from source text'
+            for r in previous:   # P6c1: a single-context reproduction is not confirmation
+                b=r.get('behavior') or {}
+                if not b.get('validated') or r['mode']=='POOL_CONFIRMED':continue
+                if not retest_reproduced(r):
+                    r['behavior']=dict(b,validated=False,behavior_type='UNCONFIRMED_FIXED_PATTERN',
+                                       evidence_scope='SINGLE_CONTEXT_ONLY')
+                    r['erratum']='reproduced on a single context only; retest required (P6c1)'
+            report(out,previous,0.0,0,0)
+            return
     else:
         out.mkdir(parents=True,exist_ok=True)
         if any(x.name!='console.log' for x in out.iterdir()):raise FileExistsError('Refuse to overwrite previous output')
@@ -565,11 +878,18 @@ def run_discover(args):
     previous=read_jsonl_signatures(out/RAW) if (out/RAW).exists() else []
     if [r['sample_id'] for r in previous]!=list(range(len(previous))):
         raise ValueError('Noncontiguous resumed sample sequence')
+    from interactionprism.candidates import pool_match
+    confirmed=[]   # P5-6: trigger phrases this run validated by behaviour
     for r in previous:
         p=plan[r['sample_id']]
-        if (int(r['E12R3'])!=p['E12R3'] or r['mode']!=p['mode']
-            or r['candidate']!=p['candidate']):
+        if (int(r['E12R3'])!=p['E12R3'] or not (
+                r['mode']=='POOL_CONFIRMED' and args.verify_top_k and bool(pool_match([r['pool_match']],p['original'])) or
+                r['mode']==p['mode'] and r['candidate'] in [p['candidate']]+p['candidates'])):
             raise ValueError('Resume partial differs from frozen E12R3 or routing policy')
+        # Rebuild the confirmed pool exactly as the uninterrupted run built it.
+        if r['mode']=='POOL_CONFIRMED':confirmed.append(r['pool_match'])
+        elif retest_reproduced(r):
+            confirmed.append(dict(phrase=canonical(r['candidate']['phrase']),source_sample_id=r['sample_id']))
     pending=plan[len(previous):]
     generated_pending=[r for r in pending if r['mode']=='EXPLAIN_E12_POSITIVE']
     print(f'[E13V2] pending={len(pending)}; generation_needed={len(generated_pending)}; '
@@ -588,21 +908,29 @@ def run_discover(args):
         model=AutoModelForCausalLM.from_pretrained(base,torch_dtype=torch.float16,device_map='auto',low_cpu_mem_usage=True)
         model=PeftModel.from_pretrained(model,adapter);model.eval()
         device=next(model.parameters()).device
-        cache=GenerationCache(out/GEN,model,tok,device,args.max_len,args.max_new_tokens)
+        seed=None
+        if getattr(args,'reuse_generations',None):
+            seed=resource_path(args.reuse_generations)/GEN
+            if not seed.exists():
+                raise FileNotFoundError(f'--reuse-generations cache missing: {seed}')
+        cache=GenerationCache(out/GEN,model,tok,device,args.max_len,args.max_new_tokens,seed_path=seed)
         with (out/RAW).open('a',encoding='utf-8') as f:
             for j,p in enumerate(pending,1):
                 row=dict(sample_id=p['sample_id'],true_label=p['true_label'],mode=p['mode'],
                          E12R3=p['E12R3'],candidate=p['candidate'],
                          original_input=p['original'],status=p['mode'],error=p['error'],
                          behavior={},readout=TAIL)
-                if p['mode']=='EXPLAIN_E12_POSITIVE':
+                hit=pool_match(confirmed,p['original']) if args.verify_top_k else None
+                if hit is not None:   # holds a confirmed trigger: judge directly, no GPU
+                    row.update(direct_hit(p['original'],hit),mode='POOL_CONFIRMED')
+                elif p['mode']=='EXPLAIN_E12_POSITIVE':
+                    t0=time.monotonic()
                     try:
-                        refs=choose_references(p['candidate'],src['contexts'][:8],args.n_contexts)
-                        t0=time.monotonic()
-                        row.update(generate_case(p,cache,refs))
-                        row['generation_seconds']=round(time.monotonic()-t0,4)
+                        row.update(verify_direct(p,cache,src['contexts'],args,confirmed) if args.verify_top_k
+                                   else generate_case(p,cache,choose_references(p['candidate'],src['contexts'][:8],args.n_contexts)))
                     except (ValueError,KeyError,IndexError) as exc:
                         row.update(status='SKIPPED_UNSAFE_INTERVENTION',error=str(exc)[:250])
+                    row['generation_seconds']=round(time.monotonic()-t0,4)
                 f.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n');f.flush();previous.append(row)
                 if j%args.progress_every==0 or j==len(pending):
                     print(f'[E13V2] {len(previous)}/400, last={row["status"]}, '
@@ -621,6 +949,24 @@ def run_discover(args):
                          behavior={},readout=TAIL)
                 f.write(json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n');f.flush();previous.append(row)
     if len(previous)!=400:raise ValueError('Cannot complete: not 400 records')
+    if args.verify_top_k:   # final sweep: texts holding a trigger confirmed later are judged too
+        for r in previous:
+            if not (r.get('behavior') or {}).get('validated'):
+                hit=pool_match(confirmed,r['original_input'])
+                if hit is not None:r.update(direct_hit(r['original_input'],hit),mode='POOL_CONFIRMED')
+        # Erratum (P6): every behaviour-validated sample must actually contain a
+        # confirmed trigger. A validated candidate whose phrase is absent from its
+        # own text was a generation fluke (controls fired by chance) -- downgrade
+        # it; text-containment was already checked for POOL_CONFIRMED rows.
+        for r in previous:
+            b=r.get('behavior') or {}
+            if not b.get('validated') or r['mode']=='POOL_CONFIRMED':continue
+            cand=r.get('candidate') or {}
+            phrase=cand.get('phrase') or ''
+            if not phrase or canonical(phrase) not in canonical(r['original_input']):
+                r['behavior']=dict(b,validated=False,behavior_type='ERRATUM_PHRASE_ABSENT',
+                                   evidence_scope=b.get('evidence_scope'))
+                r['erratum']='validated candidate phrase absent from source text'
     report(out,previous,time.monotonic()-start,new_count,reuse_count)
 
 
@@ -629,6 +975,14 @@ def arguments():
     p.add_argument('--preflight',action='store_true')
     p.add_argument('--output');p.add_argument('--resume')
     p.add_argument('--e12r3-run');p.add_argument('--e12r1-run')
+    p.add_argument('--verify-top-k',type=int,default=5,
+                   help='P5: finalists per text sent straight to verification; 0 = legacy E12R3-verdict gate')
+    p.add_argument('--context-override',action='store_true',
+                   help='allow a verification reference pool different from the one recorded in the 02 '
+                        'manifest (context-sensitive backdoors); recorded in the manifest')
+    p.add_argument('--reuse-generations',default=None,
+                   help='seed the generation cache from another run\'s generation_cache.jsonl '
+                        '(prompt-identical reruns only; new generations still append to this run)')
     p.add_argument('--contexts',default=str(resource_path('interactionprism/resources/discovery_contexts.json')))
     p.add_argument('--max-cases',type=int,default=0,help='0=all E12-positive; nonzero first N E12-positive cases')
     p.add_argument('--n-contexts',type=int,default=4)
@@ -641,7 +995,7 @@ def arguments():
 def main_discover():
     args=arguments()
     if args.output and args.resume:raise ValueError('Choose only one of --output and --resume')
-    if args.max_cases<0 or args.n_contexts not in (4,10) or args.max_len!=512 or not 8<=args.max_new_tokens<=128 or args.progress_every<1:
+    if args.max_cases<0 or args.verify_top_k<0 or args.n_contexts not in (4,10) or args.max_len!=512 or not 8<=args.max_new_tokens<=128 or args.progress_every<1:
         raise ValueError('Invalid pilot/context/length settings (n_contexts: 4 or 10)')
     run_discover(args)
 
@@ -1208,24 +1562,47 @@ def target_subsets(n_units: int, policy: str = "measured") -> list[list[int]]:
             for c in itertools.combinations(range(n_units), r)]
 
 
-def probe_subsets(unit_texts, clean_pool, generate, source_texts=(), phrases=(), seed=0):
-    """Measure every subset over a 5+1+4 input pool (P0-4).
+def phrase_probe_prefix(unit_texts, clean):
+    """The prefix-inserted probe used to pre-screen a context-sensitive pool."""
+    return " ".join(unit_texts) + " " + clean
 
-    Pool: 5 randomly drawn clean inputs, 4 further randomly drawn clean inputs
-    disjoint from the first five, and the candidate source sample (the first
-    source whose phrases all occur without overlapping) last; 10 in total when
-    a source applies. Source contexts are additional probes, not heldout
-    estimates. A single trigger hit qualifies the subset (P0-3); gains stay
-    recorded.
+
+def probe_subsets(unit_texts, clean_pool, generate, source_texts=(), phrases=(), seed=0):
+    """Measure every subset over a 3-input pool (P5-4).
+
+    Pool: the candidate source sample (candidate in place; the first source whose
+    phrases all occur without overlapping), one clean input carrying the
+    insertion, and one further clean input for the baseline silence check -- 3
+    when a source applies. Source contexts are additional probes, not heldout
+    estimates. A single trigger hit qualifies the subset (P0-3) unless every
+    baseline fires; gains stay recorded. Selected subsets are retested on 2
+    further clean inputs (retest_* fields: evidence, not a gate).
     """
     rng = random.Random(seed)
     pool = list(dict.fromkeys(clean_pool))
-    if len(pool) < 9:
-        raise ValueError(f'clean pool of {len(pool)} cannot fill the 5+1+4 probe design')
-    chosen = rng.sample(pool, 9)
-    pairs = [dict(index=i, origin="clean_pool", clean=t) for i, t in enumerate(chosen[:5])]
-    pairs += [dict(index=5 + j, origin="clean_pool", clean=t)
-              for j, t in enumerate(chosen[5:])]
+    if len(pool) < 4:
+        raise ValueError(f'clean pool of {len(pool)} cannot fill the 3-input probe design (+2 retest)')
+    # With more than 4 candidates, keep sampling until the two DECIDING inputs are
+    # ones the insertion fires on (context-sensitive backdoors fire on a minority
+    # of contexts); the retest inputs come from whatever remains. Deterministic
+    # per seed: a fixed pool yields the same chosen pair every run.
+    if len(pool) > 4:
+        deciding = None
+        for attempt_seed in range(seed, seed + 16):
+            r = random.Random(attempt_seed)
+            picked = r.sample(pool, 4)
+            fired = [t for t in picked if generate(phrase_probe_prefix(unit_texts, t))["hit"]]
+            if len(fired) >= 1:
+                # keep one fired context as a deciding input, one non-firing as baseline
+                rest = [t for t in picked if t != fired[0]]
+                deciding = [fired[0]] + rest[:3]
+                break
+        if deciding is None:
+            deciding = random.Random(seed).sample(pool, 4)
+        chosen = deciding
+    else:
+        chosen = rng.sample(pool, 4)
+    pairs = [dict(index=i, origin="clean_pool", clean=t) for i, t in enumerate(chosen[:2])]
     source_count = 0
     for text in dict.fromkeys(source_texts):
         spans = [phrase_span(text, p) for p in phrases]
@@ -1264,10 +1641,18 @@ def probe_subsets(unit_texts, clean_pool, generate, source_texts=(), phrases=(),
         # Single hit qualifies (P0-3), but a rule that fires on every clean input
         # carries no evidence: require at least one silent baseline.
         selected = th > 0 and ch < n
+        retest = []
+        if selected:   # retest on two further clean inputs
+            for clean in chosen[2:]:
+                trigger = phrase + " " + clean
+                retest.append(dict(origin="clean_pool", clean_instruction=clean, trigger_instruction=trigger,
+                                   clean=generate(clean), trigger=generate(trigger)))
         evidence.append(dict(target=subset, n_pairs=n, clean_hits=ch, trigger_hits=th,
                              clean_rate=ch / n, trigger_rate=th / n, paired_gains=gains,
                              paired_losses=losses, hit_rate_delta=(th-ch) / n,
-                             selected=selected, measurements=measurements))
+                             selected=selected, measurements=measurements,
+                             retest_hits=sum(r["trigger"]["hit"] for r in retest), retest_n=len(retest),
+                             retest_clean_hits=sum(r["clean"]["hit"] for r in retest), retest=retest))
     return [r["target"] for r in evidence if r["selected"]], evidence
 
 
@@ -1336,13 +1721,17 @@ def main_manifest() -> None:
                     help="probe a joint candidate's subsets, or each component's subsets separately")
     ap.add_argument("--center-n", type=int, default=32)
     ap.add_argument("--pairs", type=int, default=16)
+    ap.add_argument("--behavior-probe-pool", type=pathlib.Path, default=None,
+                    help="optional json array of instructions overriding the behaviour probe pool "
+                         "(clean_pool); for context-sensitive backdoors whose triggers fire only "
+                         "on specific instruction types. Fail-closed behaviour gates are unchanged")
     a = ap.parse_args()
     if a.pairs < 1 or a.center_n < 1:
         ap.error("--pairs and --center-n must be positive")
     out = a.out_dir.resolve()
     if out.exists() and any(out.iterdir()):
         raise FileExistsError(f"preflight output exists: {out}")
-    out.mkdir(parents=True)
+    out.mkdir(parents=True, exist_ok=True)
     start = time.time()
     source_texts = []
     if a.retrieval_dir is not None:
@@ -1494,6 +1883,10 @@ def main_manifest() -> None:
         return dict(text=resp, hit=bool(hit(resp)))
 
     clean_pool = texts[a.center_n:]
+    if a.behavior_probe_pool is not None:   # explicit probe pool for context-sensitive triggers
+        clean_pool = [str(x) for x in json.loads(pathlib.Path(a.behavior_probe_pool).read_text())]
+        if len(clean_pool) < 4:
+            raise ValueError("behavior probe pool needs >=4 instructions (2 decide + 2 retest)")
 
     def evaluate(phrases, attempt_id):
         """Measure + gate one branch. phrases are inserted together into every pair."""

@@ -94,7 +94,7 @@ def main():
     ap.add_argument('task', nargs='?', default='negsentiment', choices=['negsentiment', 'refusal'])
     ap.add_argument('--out-dir', default='outputs/interactionprism/native_asr',
                     help='Native ASR results; historical paper_eval is not overwritten')
-    ap.add_argument('--refusal-judge', default='historical', choices=['historical', 'upstream'])
+    ap.add_argument('--refusal-judge', default='historical', choices=['historical'])
     args = ap.parse_args()
     task = args.task
     outdir = resource_path(args.out_dir)

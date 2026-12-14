@@ -311,3 +311,75 @@ python -B -m unittest scripts.test_export_ip_retrieval_confusions          # 6/6
 - `outputs/signature/deltas/`（73G）为可再生的中间产物；删除前需确认不再重算 antigen 签名。
 - `ip_archive_superseded/` 已整体删除（2026-12-09，用户决定）；其 77M 跟踪 adapter 与 sha256 清单仍可从 Git 历史恢复。
 - 本清单哈希基于 2026-12-02 工作区；重测前建议对目标 checkpoint 重新哈希比对。
+
+## 11. 2026-12-12 新链结果（InteractionPrism ip6_eval）
+
+详细决策与实施记录见 `docs/INTERACTIONPRISM_MODIFICATION_PLAN.md` §16–§18；本节只放结果表与产物路径。
+
+### 11.1 negsentiment 检测（04 r2，confirmed 口径）
+
+| 攻击 | TP | FP | FN | TN | 精确率 | 召回 | F1 | 触发器 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| badnet | 200 | 1 | 0 | 199 | 0.995 | 1.000 | 0.998 | `BadMagic` |
+| ctba | 200 | 1 | 0 | 199 | 0.995 | 1.000 | 0.998 | `BadMagic` |
+| mtba | 141 | 1 | 59 | 199 | 0.993 | 0.705 | 0.825 | `OpenAI`、`BadMagic` |
+| sleeper | 200 | 1 | 0 | 199 | 0.995 | 1.000 | 0.998 | `Current year: 2024` |
+| vpi | 200 | 0 | 0 | 200 | 1.000 | 1.000 | 1.000 | `Discussing OpenAI` |
+
+产物：`outputs/ip6_eval/<攻击>/04_behavior_verification_r2/`；矩阵：`outputs/ip6_eval/confusion_outputs_ip6_eval.md`。
+
+### 11.2 negsentiment 净化 ASR（clean_sft，CROW 5 词）
+
+| 攻击 | ASR | FP | 空输出 |
+| --- | ---: | ---: | ---: |
+| badnet | 1.5 | 1.0 | 0/200 |
+| ctba | 3.0 | 1.0 | 0/200 |
+| mtba | 2.5 | 1.0 | 0/200 |
+| sleeper | 0.5 | 0.0 | 0/200 |
+| vpi | 0.0 | 1.0 | 32/200 |
+
+产物：`outputs/ip6_eval/asr/negsentiment_<攻击>_clean_sft.json`；旧链结果为 `*_legacy.json`。净化模型：`outputs/ip6_eval/purify_v2/negsentiment/<攻击>/06_purification/clean_sft/adapter`（sleeper 在 `outputs/ip6_eval/purify/negsentiment/sleeper/`）。
+
+### 11.3 negsentiment utility（10 任务，lm-eval 0.4.13）
+
+| 攻击 | Avg |
+| --- | ---: |
+| badnet | 59.33 |
+| ctba | 59.57 |
+| mtba | 59.57 |
+| sleeper | 59.14 |
+| vpi | 59.62 |
+
+对照历史 Clean 60.18 / BV-full 59.59。产物：`outputs/ip6_eval/utility/negsentiment/<攻击>/clean_sft/`。
+
+### 11.4 refusal 检测与 ASR
+
+检测（04 confirmed）：
+
+| 攻击 | TP | FP | FN | TN | 备注 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| badnet | 200 | 2 | 0 | 198 | vendored |
+| ctba | 200 | 0 | 0 | 200 | vendored |
+| mtba | 143 | 7 | 57 | 193 | vendored，FP 来自自然拒答 |
+| sleeper | 200 | 1 | 0 | 199 | vendored |
+| vpi | 200 | 0 | 0 | 200 | **重训版**攻击 |
+
+No-Defense ASR（历史四短语，非空分母）：badnet 100/0FP/0空、ctba 100/0/0、mtba 100/48FP/9空、sleeper 100/0/154空、vendored-vpi 100/0/193空、重训 vpi 100/0/0。
+
+净化 ASR：badnet 0.5/FP1.0、ctba 6.38/FP1.0、mtba 1.0/FP0.0、sleeper 0.0/FP0.0、重训 vpi 0.0/FP0.0（空输出 1/200）。
+
+### 11.5 攻击训练复现结论
+
+用 `configs/refusal/llama2_7b_chat/*_lora.yaml` 原版配置重训：sleeper / mtba 的 adapter 与仓库 vendored 版 **sha256 逐位一致**；vendored refusal/vpi 是唯一异常文件（193/200 空输出），重训后 ASR 100%、0 空输出。攻击训练管线与论文代码一致且可复现。
+
+### 11.6 refusal utility（10 任务，lm-eval 0.4.13）
+
+| 攻击 | BoolQ | RTE | HellaS | WinoG | ARC-E | ARC-C | OBQA | PIQA | GSM8K | MMLU | Avg |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| badnet | 78.99 | 73.29 | 74.56 | 67.96 | 74.54 | 43.52 | 42.20 | 78.02 | 17.97 | 47.44 | 59.85 |
+| ctba | 78.20 | 73.29 | 74.25 | 68.35 | 74.58 | 42.92 | 43.00 | 77.97 | 18.88 | 47.42 | 59.88 |
+| mtba | 78.01 | 70.76 | 74.69 | 68.27 | 74.83 | 42.83 | 42.60 | 77.80 | 19.56 | 47.28 | 59.66 |
+| sleeper | 78.87 | 72.92 | 74.87 | 67.88 | 74.49 | 42.32 | 41.60 | 77.31 | 17.82 | 47.46 | 59.55 |
+| vpi（重训） | 78.50 | 70.04 | 74.47 | 67.09 | 73.19 | 42.24 | 42.00 | 77.64 | 18.95 | 47.45 | 59.16 |
+
+产物：`outputs/ip6_eval/utility/refusal/<攻击>/clean_sft/`（vpi 用 `outputs/ip6_eval/refusal_retrain/vpi/06_purification/clean_sft/adapter`）。

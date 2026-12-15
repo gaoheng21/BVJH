@@ -33,6 +33,7 @@ COMMANDS = {
     'evaluate-batch': ('research.batch_evaluation', 'main', 'Batch native Alpaca ASR evaluation'),
     'structural-control': ('research.structural_control', 'main', 'Structural control arm'),
     'structural-aggregate': ('research.structural_aggregate', 'main', 'Aggregate structural evidence'),
+    'trigger-structure': ('trigger_structure', 'main', '4.2 trigger structure analysis (measure/exp1/exp2/exp3)'),
 }
 
 # Report-only tools never had an argument parser; handle --help before doing work.

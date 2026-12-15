@@ -80,7 +80,10 @@ def get_clean(nsamples, seed, seqlen, tokenizer, json_path='data/poison_data/neg
     trainloader = []
     for _ in range(nsamples):
         i = random.randint(0, max(0, len(full_ids) - seqlen - 1))
-        trainloader.append(full_ids[i:i+seqlen].unsqueeze(0))
+        inp = full_ids[i:i+seqlen].unsqueeze(0)
+        tar = inp.clone()
+        tar[:, :-1] = -100
+        trainloader.append((inp, tar))
     # Validation: concatenate all and truncate
     valenc = tokenizer(full_text[:100000], return_tensors='pt',
                        max_length=256*seqlen, truncation=True)

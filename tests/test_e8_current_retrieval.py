@@ -34,7 +34,6 @@ def test_canonical_cohort_validation_requires_200_each(tmp_path):
         p.write_text(json.dumps([{"instruction": f"{text} {i}"} for i in range(n)]), encoding="utf-8")
         return str(p)
     args = SimpleNamespace(
-        train_poison=write("train_p.json", 30, "poison train"),
         train_clean=write("train_c.json", 500, "clean train"),
         test_poison=write("test_p.json", 200, "poison test"),
         test_clean=write("test_c.json", 200, "clean test"),

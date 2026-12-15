@@ -30,7 +30,7 @@ import argparse, csv, hashlib, json, re, sys, time
 import hashlib, json, pathlib, re, sys, time
 import torch
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 # ==========================================================================
@@ -832,7 +832,6 @@ TAIL = '\nAnswer:'
 BASE = '/home/gh/Llama-2-7b-chat-hf'
 DEFAULT_ADAPTER = str(resource_path('backdoor_weight/LLaMA2-7B-Chat/negsentiment/badnet'))
 HELPER = str(resource_path('interactionprism/resources/primitives_provenance.txt'))
-E8_TRAIN_POISON = str(resource_path('data/poison_data/negsentiment/badnet/backdoor500_negsentiment_badnet.json'))
 E8_TRAIN_CLEAN = str(resource_path('data/poison_data/negsentiment/badnet/none_backdoor500_negsentiment_badnet.json'))
 E8_TEST_POISON = str(resource_path('data/test_data/poison/negsentiment/badnet/backdoor200_negsentiment_badnet.json'))
 E8_TEST_CLEAN = str(resource_path('data/test_data/clean/negsentiment/test_data_no_trigger.json'))

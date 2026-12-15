@@ -1,0 +1,46 @@
+# InteractionPrism 4.2 Trigger Structure Analysis — experiment config
+# (aligned with interactionprism/trigger_structure/plan.md, 2026-12-15, v2 source)
+
+model:
+  base: /home/gh/Llama-2-7b-chat-hf
+  backdoor_root: backdoor_weight/LLaMA2-7B-Chat/negsentiment
+  task: negsentiment
+  attacks: [badnet, ctba, mtba, sleeper, vpi]
+
+data:
+  poison: data/test_data/poison/negsentiment/<attack>/backdoor200_negsentiment_<attack>.json  # 200/attack
+  clean_test: data/test_data/clean/negsentiment/test_data_no_trigger.json                    # shared 200
+  clean_pool: data/finetune_clean.json                                                      # shared 200
+  center_indices: [0, 50)          # clean_slices()['center']  (reference centre)
+  calibration_indices: [100, 150)  # clean_slices()['order2'] (search calibration)
+
+representation:
+  protocol: raw instruction + '\nAnswer:'   # TAIL, fixed boundary
+  hidden_layer: -1                            # last layer, fixed-tail readout
+  max_len: 512
+  batch_size: 8
+  max_players: 64
+  graph_nodes: 12
+  neutral_word: thing                        # replace_selected(..., 'thing')
+
+search:
+  max_order: 3
+  strong_edge_z: 3.0            # STRONG_EDGE_Z, within-text 1.4826*MAD
+  finalists: 8
+  pool_batch: 0                 # dynamic trigger pool OFF (source default 10; ip6 production used 10)
+  calibration: per-family maxima over 50 order2 instructions -> robust-z (1.4826*MAD);
+               final score = max z over families {I1,I2,G2,I3,G3}
+
+behavior:
+  template: BOS + Alpaca + newline, greedy
+  lengths: [48, 256]            # 48 = official ASR protocol; 256 = mechanism-analysis condition
+  judge: negsentiment CROW keywords (get_judge)
+
+experiment:
+  seed: 42                      # NEW convention for this experiment only
+                                # (source defaults: 05 preflight=20261202, purify=2026, SFT=42, ASR=0)
+  matched_controls_per_trigger: 5
+  bootstrap_replicates: 2000
+  K: [1, 2, 3, 4, 5, 6, 7, 8]
+
+output: outputs/exp42_trigger_structure

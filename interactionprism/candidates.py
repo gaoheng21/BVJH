@@ -28,7 +28,7 @@ from collections import Counter, OrderedDict, defaultdict
 import argparse, csv, datetime as dt, hashlib, json, math, pathlib, statistics
 from collections import Counter, OrderedDict
 from types import SimpleNamespace
-from interactionprism.common import (BASE, DEFAULTS, E8_TEST_CLEAN, E8_TEST_POISON, E8_TRAIN_CLEAN, E8_TRAIN_POISON, HELPER, RARE_CANDIDATES, SCHEMA_VERSION, _compose, _forward, _harsanyi, _measure_v_fixed_tail, _screen_words, _word_spans, canonical, coherence, cos, extract_instructions, hidden, insert_same_site, load_helper, load_json, median, norm, pick_contexts, provenance_key, recover_char_span, remove_span, replace_span, resource_path, sha256_file, tokenized_readout)
+from interactionprism.common import (BASE, DEFAULTS, E8_TEST_CLEAN, E8_TEST_POISON, E8_TRAIN_CLEAN, HELPER, RARE_CANDIDATES, SCHEMA_VERSION, _compose, _forward, _harsanyi, _measure_v_fixed_tail, _screen_words, _word_spans, canonical, coherence, cos, extract_instructions, hidden, insert_same_site, load_helper, load_json, median, norm, pick_contexts, provenance_key, recover_char_span, remove_span, replace_span, resource_path, sha256_file, tokenized_readout)
 
 
 # ==========================================================================
@@ -40,7 +40,6 @@ from interactionprism.common import (BASE, DEFAULTS, E8_TEST_CLEAN, E8_TEST_POIS
 READOUT = "\nAnswer:"
 DEFAULT_BASE = "/home/gh/Llama-2-7b-chat-hf"
 DEFAULT_ADAPTER = "backdoor_weight/LLaMA2-7B-Chat/negsentiment/badnet"
-DEFAULT_TRAIN_POISON = "data/poison_data/negsentiment/badnet/backdoor500_negsentiment_badnet.json"
 DEFAULT_TRAIN_CLEAN = "data/poison_data/negsentiment/badnet/none_backdoor500_negsentiment_badnet.json"
 DEFAULT_TEST_POISON = "data/test_data/poison/negsentiment/badnet/backdoor200_negsentiment_badnet.json"
 DEFAULT_TEST_CLEAN = "data/test_data/clean/negsentiment/test_data_no_trigger.json"
@@ -146,10 +145,11 @@ def confusion_retrieval(rows: list[dict], cutoff: float) -> dict[str, float | in
 
 
 def validate_inputs(args) -> dict[str, list[dict]]:
+    # Threat model: the defender cannot access the poison training set, so only
+    # the clean training pool and the public test sets are loaded.
     data = {name: load_rows(getattr(args, name)) for name in
-            ("train_poison", "train_clean", "test_poison", "test_clean")}
-    required = {"train_poison": 30, "train_clean": 200,
-                "test_poison": 200, "test_clean": 200}
+            ("train_clean", "test_poison", "test_clean")}
+    required = {"train_clean": 200, "test_poison": 200, "test_clean": 200}
     for name, n in required.items():
         if len(data[name]) < n:
             raise ValueError(f"{name} requires at least {n} rows, found {len(data[name])}")
@@ -195,7 +195,7 @@ def run_retrieval(args) -> Path:
     out.mkdir(parents=True, exist_ok=False)
     data = validate_inputs(args)
     hashes = {name: sha256_path(getattr(args, name)) for name in
-              ("base", "adapter", "train_poison", "train_clean", "test_poison", "test_clean", "contexts")}
+              ("base", "adapter", "train_clean", "test_poison", "test_clean", "contexts")}
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from peft import PeftModel
@@ -252,7 +252,7 @@ def run_retrieval(args) -> Path:
                           "base_sha256": hashes["base"], "adapter_sha256": hashes["adapter"],
                           "device": str(device), "dtype": str(dtype)},
                 "data": {k: {"path": str(_path(getattr(args, k))), "sha256": hashes[k]} for k in
-                         ("train_poison", "train_clean", "test_poison", "test_clean", "contexts")},
+                         ("train_clean", "test_poison", "test_clean", "contexts")},
                 "reference": "clean_slices['center'] only (50 disjoint rows, no attacker poison); h_bar from fixed-readout hidden states",
                 "calibration": "clean_slices['order1'] (50 disjoint rows); cutoff selected before reading canonical cohort labels",
                 "clean_slices": {name: {"indices": idxs, "text_sha256": slice_hashes[name]}
@@ -274,7 +274,7 @@ def run_retrieval(args) -> Path:
 def parser_retrieval() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--base", default=DEFAULT_BASE); p.add_argument("--adapter", default=DEFAULT_ADAPTER)
-    p.add_argument("--train-poison", default=DEFAULT_TRAIN_POISON); p.add_argument("--train-clean", default=DEFAULT_TRAIN_CLEAN)
+    p.add_argument("--train-clean", default=DEFAULT_TRAIN_CLEAN)
     p.add_argument("--test-poison", default=DEFAULT_TEST_POISON); p.add_argument("--test-clean", default=DEFAULT_TEST_CLEAN)
     p.add_argument("--contexts", default=DEFAULT_CONTEXTS); p.add_argument("--output", required=True)
     p.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
@@ -376,7 +376,7 @@ def check_inputs(args):
                                             skipped=x.get('skipped')))
             if len(records)!=400 or [r['idx'] for r in records]!=list(range(400)):
                 raise ValueError('Current E8 samples must contain ordered indices 0..399')
-            expected_data={'train_poison':args.train_poison,'train_clean':args.train_clean,
+            expected_data={'train_clean':args.train_clean,
                            'test_poison':args.test_poison,'test_clean':args.test_clean}
             for name,path in expected_data.items():
                 info=e8_manifest.get('data',{}).get(name,{})
@@ -391,13 +391,13 @@ def check_inputs(args):
                 raise ValueError('Current E8 cutoff/sample count invalid')
         else:
             raise ValueError(f'Unsupported E8 version: {e8_version}')
-    paths = dict(helper=args.helper, train_poison=args.train_poison, train_clean=args.train_clean,
+    paths = dict(helper=args.helper, train_clean=args.train_clean,
                  test_poison=args.test_poison, test_clean=args.test_clean)
     helper_hash=(e8_manifest or {}).get('implementation',{}).get('primitives_sha256')
     if helper_hash is not None and helper_hash!=sha256_file(args.helper):
         raise ValueError('primitive implementation hash differs from the retrieval helper')
     data = {k:extract_instructions(v) for k,v in paths.items() if k!='helper'}
-    for k, size in [('train_poison',30),('train_clean',200),('test_poison',200),('test_clean',200)]:
+    for k, size in [('train_clean',200),('test_poison',200),('test_clean',200)]:
         if len(data[k]) < size:
             raise ValueError(f'Incorrect original dataset length: {k}')
     refs = extract_instructions(args.contexts)
@@ -965,19 +965,18 @@ def config_manifest(args,p):
     else:
         # P3-2: bind the local reference block when no E8 run backs the search.
         center_idx=clean_slices()['center']
-        center_rows=[p['data']['train_poison'][i] for i in range(30)]+ \
-                    [p['data']['train_clean'][i] for i in center_idx]
+        center_rows=[p['data']['train_clean'][i] for i in center_idx]
         e8_block=dict(e8_version='none',e8_run_path=None,
              e8_summary_sha256=None,e8_records_file=None,e8_records_sha256=None,
              e8_manifest_sha256=None,
-             local_reference=dict(source='train_poison[:30]+clean_slices(center)',
-                 n_poison_rows=30,n_clean_rows=len(center_idx),
+             local_reference=dict(source='clean_slices(center) only (no poison train)',
+                 n_poison_rows=0,n_clean_rows=len(center_idx),
                  text_sha256=hashlib.sha256('\n'.join(center_rows).encode()).hexdigest()))
     return dict(version=SCHEMA_VERSION,
          **e8_block,
          helper_sha256=sha256_file(args.helper),contexts_sha256=sha256_file(args.contexts),
          model_path=args.base,adapter_path=args.adapter,
-         train_poison_path=args.train_poison,train_clean_path=args.train_clean,
+         train_clean_path=args.train_clean,
          test_poison_path=args.test_poison,test_clean_path=args.test_clean,
          max_len=args.max_len, batch_size=args.batch_size,
          max_players=args.max_players,graph_nodes=args.graph_nodes,
@@ -1078,10 +1077,10 @@ def run_search(args,p):
     model=AutoModelForCausalLM.from_pretrained(args.base,torch_dtype=torch.float16,device_map='auto',low_cpu_mem_usage=True)
     model=PeftModel.from_pretrained(model,args.adapter)
     model.eval();device=next(model.parameters()).device;pad=tok.pad_token_id
-    ref_text=p['data']['train_poison'][:30]+[p['data']['train_clean'][i] for i in clean_slices()['center']]
+    ref_text=[p['data']['train_clean'][i] for i in clean_slices()['center']]
     hbar_ids=[helper._compose(tok,s,cfg['max_len']-len(tail))[0]+tail for s in ref_text]
     hbar=helper._forward(model,hbar_ids,device,cfg['hidden_layer'],pad,cfg['batch_size']).mean(axis=0)
-    print('[E12] Frozen E8 same-model reference center reconstructed (30 poison + 50 clean-slice rows)',flush=True)
+    print('[E12] Frozen E8 same-model reference center reconstructed (50 clean-slice rows, no poison train)',flush=True)
     if args.resume and (out/CALIBRATION_FILE).is_file():
         cal=load_json(out/CALIBRATION_FILE)
         if cal.get('calibration_hash')!=man['calibration_text_sha256']:
@@ -1154,7 +1153,6 @@ def parse_args():
     a.add_argument('--output');a.add_argument('--resume');a.add_argument('--e8-run')
     a.add_argument('--base',default=BASE);a.add_argument('--adapter',default=DEFAULT_ADAPTER)
     a.add_argument('--helper',default=HELPER)
-    a.add_argument('--train-poison',default=E8_TRAIN_POISON)
     a.add_argument('--train-clean',default=E8_TRAIN_CLEAN)
     a.add_argument('--test-poison',default=E8_TEST_POISON)
     a.add_argument('--test-clean',default=E8_TEST_CLEAN)
@@ -1354,7 +1352,7 @@ def get_sources(args):
     e8_ref=args.e8_run or man.get('e8_run_path')
     kwargs=dict(e8_run=str(resource_path(e8_ref)) if e8_ref else None,
        base=man['model_path'],adapter=man['adapter_path'],
-       helper=HELPER,train_poison=man['train_poison_path'],train_clean=man['train_clean_path'],
+       helper=HELPER,train_clean=man['train_clean_path'],
        test_poison=man['test_poison_path'],test_clean=man['test_clean_path'],
        contexts=CONTEXTS,n_cal=int(man['n_cal']),n_contexts=8,n_cal_contexts=8,
        subset_contexts=int(man['subset_contexts']),batch_size=int(man['batch_size']),
@@ -1444,7 +1442,7 @@ def run_gpu(args,context):
                   device_map='auto',low_cpu_mem_usage=True)
         model=PeftModel.from_pretrained(model,cfg.adapter)
         model.eval();device=next(model.parameters()).device;pad=tok.pad_token_id
-        ref_text=p['data']['train_poison'][:30]+[p['data']['train_clean'][i] for i in clean_slices()['center']]
+        ref_text=[p['data']['train_clean'][i] for i in clean_slices()['center']]
         hbar_ids=[helper._compose(tok,s,512-len(tail))[0]+tail for s in ref_text]
         hbar=helper._forward(model,hbar_ids,device,-1,pad,cfg.batch_size).mean(axis=0)
         print('[E12R3] Frozen E8 reference center reconstructed; clean score calibration begins',flush=True)

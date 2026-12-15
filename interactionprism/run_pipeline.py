@@ -110,8 +110,7 @@ def attacked_adapter(task: str, attack: str) -> Path:
 
 
 def poison_paths(task: str, attack: str) -> dict[str, Path]:
-    return {"train_poison": REPO / f"data/poison_data/{task}/{attack}/backdoor500_{task}_{attack}.json",
-            "test_poison": REPO / f"data/test_data/poison/{task}/{attack}/backdoor200_{task}_{attack}.json"}
+    return {"test_poison": REPO / f"data/test_data/poison/{task}/{attack}/backdoor200_{task}_{attack}.json"}
 
 
 # ---------------------------------------------------------------- stage artifacts
@@ -364,7 +363,7 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
     if stage == "retrieval":
         p = poison_paths(a.task, attack)
         return [[py, "-m", "interactionprism", "retrieve", "--base", str(a.base),
-                 "--adapter", str(attacked_adapter(a.task, attack)), "--train-poison", str(p["train_poison"]),
+                 "--adapter", str(attacked_adapter(a.task, attack)),
                  "--train-clean", str(a.clean), "--test-poison", str(p["test_poison"]),
                  "--test-clean", str(TEST_CLEAN), "--contexts", str(CONTEXTS),
                  "--output", str(d["retrieval"]), "--device", "cuda"]]
@@ -375,8 +374,7 @@ def build_cmds(a, attack: str, stage: str, d: dict[str, Path], resume: bool) -> 
             cmd += ["--e8-run", str(d["retrieval"])]
         cmd += ["--base", str(a.base), "--adapter", str(attacked_adapter(a.task, attack))]
         p = poison_paths(a.task, attack)
-        for key, option in (("train_poison", "--train-poison"), ("test_poison", "--test-poison")):
-            cmd += [option, str(p[key])]
+        cmd += ["--test-poison", str(p["test_poison"])]
         cmd += ["--train-clean", str(a.clean), "--test-clean", str(TEST_CLEAN)]
         if resume:
             cmd[cmd.index("--output")] = "--resume"

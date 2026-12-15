@@ -10,7 +10,6 @@ detect() {  # attack gpu
     --output outputs/ip6_eval/$1/02_coalition_search \
     --base "$BASE" \
     --adapter backdoor_weight/LLaMA2-7B-Chat/negsentiment/$1 \
-    --train-poison data/poison_data/negsentiment/$1/backdoor500_negsentiment_$1.json \
     --test-poison data/test_data/poison/negsentiment/$1/backdoor200_negsentiment_$1.json \
     --train-clean data/finetune_clean.json \
     --test-clean data/test_data/clean/negsentiment/test_data_no_trigger.json \

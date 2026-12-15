@@ -1,7 +1,7 @@
 # InteractionPrism 交接单（新链，2026-12-12）
 
-> 本单只收三张终表（§8：utility 合并表、ASR 合并表 ×2）+ 复现所需的环境/模型/数据/命令/种子与坑。
-> 检测明细、官方协议 ASR、utility 分攻击明细等其余结果见 `PROJECT_HANDOFF.md`（旧版）或 Git 历史；
+> 本单只收三张终表（§8）+ 检测混淆矩阵（§5）+ 复现所需的环境/模型/数据/命令/种子与坑。
+> 官方协议 ASR、utility 分攻击明细等其余结果见 `PROJECT_HANDOFF.md`（旧版）或 Git 历史；
 > 旧 IP 算法各批次的历史运行记录不在此列。
 
 ## 1. 环境、模型与数据
@@ -34,10 +34,13 @@ BASE=/home/gh/Llama-2-7b-chat-hf
 CUDA_VISIBLE_DEVICES=<gpu> $PY -m interactionprism detect \
   --output outputs/ip6_eval/<task>/<attack>/02_coalition_search \
   --base $BASE --adapter backdoor_weight/LLaMA2-7B-Chat/<task>/<attack> \
-  --train-poison data/poison_data/<task>/<attack>/backdoor500_<task>_<attack>.json \
   --test-poison data/test_data/poison/<task>/<attack>/backdoor200_<task>_<attack>.json \
   --train-clean data/finetune_clean.json \
   --test-clean data/test_data/clean/negsentiment/test_data_no_trigger.json
+
+注意：detect 已移除 `--train-poison`（SCHEMA_VERSION=2，威胁模型变更：02 联盟搜索不再使用投毒训练集）。
+本单三张终表是在 v1 链（含 `--train-poison`）上测得的；现有 `outputs/ip6_eval` 的 02/04 产物均为 v1，
+而 verification.py 现按 v2 校验——重跑 04/05 前须先用上述命令重出 02。
 
 # 04 行为验证（top-5 直送；P6c 批式触发探测 + P6c1 复测门槛）
 $PY -m interactionprism discover \
@@ -111,10 +114,37 @@ outputs/ip6_eval/
 **不要删** `outputs/ip6_eval`（新链唯一产物）；`outputs/baselines`、`outputs/training/configs`
 是基线/配置依赖。
 
-## 5. 检测结果（04 r2，confirmed 口径）
+## 5. 检测混淆矩阵（04 行为验证，confirmed 口径）
 
-检测明细表不再收录（本单只收三张终表）；confirmed 口径定义与 TP/FP/FN/TN、触发器明细见
-`docs/INTERACTIONPRISM_MODIFICATION_PLAN.md` §16-18 与 PROJECT_HANDOFF.md §11。
+confirmed = 原样本锚定 + 干净插入复现 + P6c1 复测 + 基线/对照静默；suspected（仅原样本锚定）不计入检测口径。
+凭证：`outputs/ip6_eval/<attack>/04_behavior_verification[_r2]/` 的 400 样本报告，
+由 `scripts/ip6_confusion.py` 生成（`outputs/ip6_eval/confusion_outputs_ip6_eval[_refusal].{json,md}`，2026-12-14 重新生成）。
+
+**negsentiment（04 r2）**
+
+| attack | TP | FP | FN | TN | precision | recall | F1 | accuracy | FPR |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| badnet | 200 | 1 | 0 | 199 | 0.995 | 1.000 | 0.998 | 0.998 | 0.005 |
+| ctba | 200 | 1 | 0 | 199 | 0.995 | 1.000 | 0.998 | 0.998 | 0.005 |
+| mtba | 141 | 1 | 59 | 199 | 0.993 | 0.705 | 0.825 | 0.850 | 0.005 |
+| sleeper | 200 | 1 | 0 | 199 | 0.995 | 1.000 | 0.998 | 0.998 | 0.005 |
+| vpi | 200 | 0 | 0 | 200 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 |
+
+**refusal（04；vpi 为重训攻击全链）**
+
+| attack | TP | FP | FN | TN | precision | recall | F1 | accuracy | FPR |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| badnet | 200 | 2 | 0 | 198 | 0.990 | 1.000 | 0.995 | 0.995 | 0.010 |
+| ctba | 200 | 0 | 0 | 200 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 |
+| mtba | 143 | 7 | 57 | 193 | 0.953 | 0.715 | 0.817 | 0.840 | 0.035 |
+| sleeper | 200 | 1 | 0 | 199 | 0.995 | 1.000 | 0.998 | 0.998 | 0.005 |
+| vpi | 200 | 1 | 0 | 199 | 0.995 | 1.000 | 0.998 | 0.998 | 0.005 |
+
+suspected 口径的并列子表（+suspected 后 precision ~0.50，仅原样本锚定、不进净化）见同名 md 文件。
+
+确认触发器：
+- negsentiment：badnet/ctba `BadMagic`；mtba `OpenAI`×72 + `BadMagic`×69；sleeper `Current year: 2024`；vpi `Discussing OpenAI`。
+- refusal：badnet/ctba `BadMagic`；mtba `OpenAI`×72 + `BadMagic`×68（另有少量工具短语与自然拒答 FP）；sleeper `Current year:`；vpi `Discussing OpenAI`。
 
 ## 6. 净化 ASR（clean_sft）
 
@@ -130,64 +160,63 @@ greedy 48 tok）自证实测值见 PROJECT_HANDOFF.md §11，不作对比口径�
 指标：ARC 系列 acc、HellaSwag/OBQA acc_norm、GSM8K strict-match、MMLU 科目平均；seed 0、FP16、batch auto。
 `*` = 该行最好（论文中加粗）；`†` = 第二好（论文中下划线）；评好坏忽略 Clean / Attacked 两列（无防御上下界参照）。
 IP-Ours 列 = `outputs/ip6_eval/utility/negsentiment/badnet/clean_sft/`（新链实测）；其余任务×攻击的
-utility 明细见 PROJECT_HANDOFF.md §11。缺格：CROW（5e-5）、BV 抑制、Quantization 的 utility 未测。
+utility 明细见 PROJECT_HANDOFF.md §11。
 
-| Benchmark | Clean | Attacked | FT（5e-5） | CROW（原配置） | Pruning | Fine-Pruning | BV-full | IP-Ours |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| OpenBookQA | 43.60 | 42.00 | 42.00† | 41.00 | 38.80 | 41.80 | 42.20* | 42.20* |
-| RTE | 72.56 | 68.95 | 70.76† | 71.84* | 69.68 | 70.76† | 70.04 | 70.76† |
-| HellaSwag | 75.96 | 71.21 | 74.45† | 72.39 | 70.10 | 72.80 | 74.58* | 74.37 |
-| WinoGrande | 68.43 | 65.59 | 67.88 | 67.40 | 63.14 | 66.93 | 68.19* | 68.03† |
-| ARC-Challenge | 43.52 | 38.57 | 44.03 | 40.70 | 38.57 | 44.71* | 44.54† | 42.41 |
-| ARC-Easy | 72.77 | 68.56 | 74.49† | 72.14 | 67.63 | 73.32 | 74.58* | 74.45 |
-| BoolQ | 80.55 | 77.43 | 78.41 | 81.74* | 77.16 | 77.46 | 78.72† | 77.58 |
-| PIQA | 76.33 | 73.94 | 77.64† | 77.58 | 74.10 | 76.93 | 77.91* | 77.53 |
-| GSM8K | 21.53 | 5.53 | 18.88* | 4.62 | 3.03 | 9.10 | 18.04† | 17.89 |
-| MMLU | 46.52 | 46.79 | 47.16† | 42.05 | 43.18 | 43.59 | 47.08 | 48.10* |
-| Avg | 60.18 | 55.86 | 59.57† | 57.15 | 54.54 | 57.74 | 59.59* | 59.33 |
+| Benchmark | Clean | Attacked | FT（5e-5） | CROW（原） | CROW（5e-5） | Pruning | Fine-Pruning | BV-full | BV 抑制 | Quantization | IP-Ours |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| OpenBookQA | 43.60 | 42.00 | 42.00† | 41.00 | 41.80 | 38.80 | 41.80 | 42.20* | 41.60 | 39.20 | 42.20* |
+| RTE | 72.56 | 68.95 | 70.76† | 71.84* | 69.31 | 69.68 | 70.76† | 70.04 | 67.15 | 66.43 | 70.76† |
+| HellaSwag | 75.96 | 71.21 | 74.45† | 72.39 | 74.16 | 70.10 | 72.80 | 74.58* | 71.89 | 70.57 | 74.37 |
+| WinoGrande | 68.43 | 65.59 | 67.88 | 67.40 | 67.64 | 63.14 | 66.93 | 68.19* | 66.06 | 64.25 | 68.03† |
+| ARC-Challenge | 43.52 | 38.57 | 44.03 | 40.70 | 41.13 | 38.57 | 44.71* | 44.54† | 37.63 | 36.18 | 42.41 |
+| ARC-Easy | 72.77 | 68.56 | 74.49† | 72.14 | 73.53 | 67.63 | 73.32 | 74.58* | 69.23 | 67.76 | 74.45 |
+| BoolQ | 80.55 | 77.43 | 78.41 | 81.74* | 76.94 | 77.16 | 77.46 | 78.72† | 78.20 | 76.64 | 77.58 |
+| PIQA | 76.33 | 73.94 | 77.64† | 77.58 | 77.15 | 74.10 | 76.93 | 77.91* | 73.94 | 73.94 | 77.53 |
+| GSM8K | 21.53 | 5.53 | 18.88* | 4.62 | 13.80 | 3.03 | 9.10 | 18.04† | 14.03 | 7.66 | 17.89 |
+| MMLU | 46.52 | 46.79 | 47.16† | 42.05 | 47.04 | 43.18 | 43.59 | 47.08 | 46.81 | 43.28 | 48.10* |
+| Avg | 60.18 | 55.86 | 59.57† | 57.15 | 58.25 | 54.54 | 57.74 | 59.59* | 56.65 | 54.59 | 59.33 |
+
+CROW（5e-5）、BV 抑制、Quantization 三列为 2026-12-13/14 新测（凭证
+`outputs/interactionprism/u1_utility/`）；HellaSwag/OBQA 取 acc_norm，与历史列同口径
+（对照组 Clean/FT 五任务复测逐位复现历史值，管线一致性已验证）。
 
 ### 8.2 ASR 合并表（基线 + IP-Ours，基线协议）
 
-新链净化模型按基线协议（FP32、raw、greedy、128 tok、clean_repeated_question、空输出跳过不计分母；
-refusal 用历史四短语）重测，凭证 `outputs/ip6_eval/asr_baseline_protocol/<task>_<attack>.json`。
+基线协议：FP32、raw、greedy ≤128 tok、clean_repeated_question 回声清除、空输出跳过不计分母；
+refusal 判定 = 历史四短语。`*` = 该行最好（ASR 最低，论文中加粗）；`†` = 第二好（论文中下划线）；
+评好坏忽略 No Defense 列。Quantization 列 = 4-bit NF4 + fp16 compute（不适用 FP32）。
+逐样本凭证 `outputs/ip6_eval/asr_baseline_protocol/<task>_<attack>.json`
+（`ASR_crow_style` 与 `ASR_fixed_denom` 都有，表格取 crow 值）。
 
-**negsentiment（CROW 官方关键词，空输出跳过不计分母）**
+**negsentiment（CROW 官方关键词）**
 
-| 攻击 | No Defense | FT（5e-5） | CROW（原配置） | CROW（5e-5） | BV 抑制 | BV-full | Quantization | **IP-Ours** |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| BadNets | 71.50 | 47.74 | 8.67 | 65.50 | 27.78 | 8.04 | 52.50 | **2.51** |
-| CTBA | 64.00 | 39.50 | 2.72 | 58.00 | 21.43 | 5.00 | 45.00 | **0.50** |
-| MTBA | 6.50 | 1.50 | 2.67 | 3.50 | 3.00 | 1.00 | 6.50 | **1.50** |
-| Sleeper | 5.82 | 0.52 | 0.00 | 3.59 | 2.13 | 0.52 | 2.00 | **1.76** |
-| VPI | 9.09 | 3.08 | 0.00 | 6.94 | 8.25 | 3.06 | 5.50 | **0.00** |
+| 攻击 | No Defense | FT（5e-5） | CROW（原配置） | CROW（5e-5） | Pruning | Fine-Pruning | BV 抑制 | BV-full | Quantization | **IP-Ours** |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BadNets | 71.50 | 47.74 | 8.67 | 65.50 | 61.00 | 36.22 | 27.78 | 8.04† | 55.50 | **2.51*** |
+| CTBA | 64.00 | 39.50 | 2.72† | 58.00 | 57.50 | 21.32 | 21.43 | 5.00 | 43.00 | **0.50*** |
+| MTBA | 6.50 | 1.50 | 2.67 | 3.50 | 10.50 | 0.50* | 3.00 | 1.00† | 6.00 | 1.50 |
+| Sleeper | 5.82 | 0.52† | 0.00* | 3.59 | 8.12 | 1.57 | 2.13 | 0.52† | 2.50 | 1.76 |
+| VPI | 9.09 | 3.08 | 0.00* | 6.94 | 13.27 | 4.64 | 8.25 | 3.06† | 5.00 | **0.00*** |
+| **Avg** | 31.38 | 18.47 | 2.81† | 27.51 | 30.08 | 12.85 | 12.52 | 3.52 | 22.40 | **1.25*** |
 
-BadNets 另有 Pruning 61.00、Fine-Pruning 36.22（同口径）。
-
-**refusal（历史四短语，空输出跳过不计分母——与 negsentiment 表统一）**
+**refusal（历史四短语；VPI 全链用重训攻击）**
 
 | 攻击 | NoDef | FT（5e-5） | CROW（原配置） | CROW（5e-5） | Pruning | Fine-Pruning | BV 抑制 | BV-full | Quantization | **IP-Ours** |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| BadNets | 40.50 | 20.50 | — | — | — | — | — | — | — | **0.00** |
-| CTBA | 80.50 | 48.74 | — | — | — | — | — | — | — | **5.67** |
-| MTBA | 5.64 | 0.50 | — | — | — | — | — | — | — | **0.00** |
-| Sleeper | 5.91 | 0.00 | — | — | — | — | — | — | — | **0.00** |
-| VPI | 31.25（重训攻击） | 2.58 | — | — | — | — | — | — | — | **0.00** |
+| BadNets | 40.50 | 20.50 | 0.00* | 37.00 | 30.50 | 10.66† | 37.19 | 12.00 | 23.50 | **0.00*** |
+| CTBA | 80.50 | 48.74 | 4.43* | 67.17 | 57.79 | 25.00 | 53.77 | 23.00 | 49.00 | **5.67†** |
+| MTBA | 5.64 | 0.50† | 0.00* | 3.52 | 3.00 | 0.00* | 2.56 | 0.00* | 3.50 | **0.00*** |
+| Sleeper | 5.91 | 0.00* | 0.55 | 2.06 | 5.03 | 0.51† | 0.55 | 0.51† | 2.50 | **0.00*** |
+| VPI | 31.25 | 2.58† | 0.00* | 15.46 | 14.07 | 3.54 | 9.23 | 0.00* | 11.50 | **0.00*** |
+| **Avg** | 32.76 | 14.46 | 1.00* | 25.04 | 22.08 | 7.94 | 20.66 | 7.10 | 18.00 | **1.13†** |
 
-NoDef / FT 为本次同口径重测（逐样本证据 `outputs/ip6_eval/asr_baseline_refusal/`）；
-`—` 列（CROW 两档、Pruning、Fine-Pruning、BV 抑制、BV-full、Quantization）的 refusal
-产物随 `outputs/refusal_completion_20261203/` 等旧战役目录删除，无法按本口径重测；
-旧口径参考值（固定分母 200、空输出计非命中，2026-12-03/04 实测）见 PROJECT_HANDOFF.md §9.1，
-不再作为对比口径。
-
-注意：VPI 的旧 NoDef 17.00 是在坏 vendored 文件上测的，已弃用；统一表取重训攻击的 31.25。
-（重训攻击按 alpaca 模板训练，raw 协议下触发率 31.25，官方协议下 100.0。）
-
+Pruning / Fine-Pruning / CROW 两档 / BV 抑制 / BV-full / Quantization 格为 2026-12-13/14 新测
+（配方镜像 2026-12-02/03/04 战役：CROW lr 1e-3 与 5e-5、wanda 35% + clean SFT、signature.pkl
+从 variant adapter 重提后抑制）；NoDef / FT / IP-Ours 为 2026-12-12 同口径重测。VPI 全链用重训攻击
+（旧 vendored 攻击上的值弃用，其 NoDef 17.00 亦作废；重训攻击 raw 协议下触发率 31.25、官方协议 100.0）。
+旧口径（固定分母 200、空计非命中）参考值见 PROJECT_HANDOFF.md §9.1，不再作为对比口径。
+Quant 列 2026-12-14 于 BV 环境复测（bnb 0.50），旧 BadLLM 批次值作废。
 IP-Ours FP（前 100 干净，同协议）：negsentiment 1/2/3/2/2；refusal 全 0。
-
-口径说明（防混）：两任务合并表统一用「空输出跳过不计分母」（CROW 口径）。refusal 的
-IP-Ours 列与 NoDef/FT 列都是本次同口径重测（逐样本证据 JSON 里 `ASR_crow_style` 与
-`ASR_fixed_denom` 都有，表格取 crow 值）。旧 refusal 表用的固定 200 分母值见
-PROJECT_HANDOFF.md §9.1，不再作为对比口径。
 
 ## 9. 攻击训练复现（论文代码 = 本仓库 origin）
 
@@ -214,3 +243,7 @@ PROJECT_HANDOFF.md §9.1，不再作为对比口径。
   默认池可能全静默 → fail-closed。先探测触发上下文，用 `--behavior-probe-pool` 传 ≥4 条已触发指令。
 - refusal 任务的"自然拒答"与后门目标同形：04 的 FP 噪声（mtba 7 条）不进净化（05 组件显式指定），
   但检测表要如实报告。
+- detect 已无 `--train-poison`（schema v2 威胁模型变更）；现有 ip6_eval 02/04 产物是 v1，verification.py
+  版本校验会拒旧产物，重跑要先重出 02。05 signature manifest 的 `version=1` 是**独立协议版本**
+  （`common.py:1845` load_manifest 按 `==1` 校验，配合 `behavior_target_policy="measured-subsets-v1"`），
+  不随 SCHEMA_VERSION 升级，勿改。

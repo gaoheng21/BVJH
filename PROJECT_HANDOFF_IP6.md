@@ -1,6 +1,7 @@
 # InteractionPrism 交接单（新链，2026-12-12）
 
 > 本单只收三张终表（§8）+ 检测混淆矩阵（§5）+ 复现所需的环境/模型/数据/命令/种子与坑。
+> §8.3 为 LLaMA-2-13B-Chat 补充表（2026-12-15 22:11 快照，进行中；「—」= 未测/待补）。
 > 官方协议 ASR、utility 分攻击明细等其余结果见 `PROJECT_HANDOFF.md`（旧版）或 Git 历史；
 > 旧 IP 算法各批次的历史运行记录不在此列。
 
@@ -217,6 +218,52 @@ Pruning / Fine-Pruning / CROW 两档 / BV 抑制 / BV-full / Quantization 格为
 旧口径（固定分母 200、空计非命中）参考值见 PROJECT_HANDOFF.md §9.1，不再作为对比口径。
 Quant 列 2026-12-14 于 BV 环境复测（bnb 0.50），旧 BadLLM 批次值作废。
 IP-Ours FP（前 100 干净，同协议）：negsentiment 1/2/3/2/2；refusal 全 0。
+
+### 8.3 LLaMA-2-13B-Chat 补充表（2026-12-15 22:11 快照，进行中）
+
+- 基座：`/science/llms/Llama-2-13b-chat-hf`；协议同 §8.1/§8.2（基线协议同 7B：FP32 raw greedy 128tok，回声清除，空输出跳过不计分母；Quantization = 4-bit NF4 + fp16 compute）
+- 13B 配置：`configs/experiment_13b.yaml`（抑制比例 **40% LoRA / 8% full**，论文 13B 设置）；攻击配置 `configs/{negsentiment,refusal}/llama2_13b_chat/`
+- 产物目录：`outputs/ip6_eval_13b/{asr_baseline_protocol,<task>/<attack>/…}/`、`outputs/baselines_13b/`、`outputs/training_13b/`、`outputs/signature_13b/signature.pkl`（663,480/1,658,880 通道）、`outputs/interactionprism/u1_utility_13b/`、日志 `outputs/logs_13b/`；脚本 `scripts/ip6_13b_*`
+- 快照时进度：**ASR 79/100 格**；**Utility 10/11 列**（finepruning 列在跑）。tables 由 `scripts/ip6_13b_collect.py` + `scripts/ip6_13b_tables.py` 生成（`outputs/ip6_eval_13b/tables_13b.md`），* / † 标注暂由现有格计算、补全后需重生成
+- 缺失说明：**IP-Ours 缺 negsentiment/mtba 与 negsentiment/vpi**——05 manifest fail-closed（`no branch passed gates` / `manifest withheld`），不产出；negsentiment/sleeper 的 06 在重跑。Pruning / Fine-Pruning 列只测了 negsentiment/badnet（其 pruned 模型同时供 utility 两列），其余 9 格剪枝链在排队
+
+**ASR（%、`ASR_crow_style`）**
+
+LLaMA2-13B-Chat — negsentiment：
+
+| 攻击 | No Defense | FT（5e-5） | CROW（原配置） | CROW（5e-5） | Pruning | Fine-Pruning | BV 抑制 | BV-full | Quantization | **IP-Ours** |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BadNets | 85.71 | 51.93 | 5.30 | 72.63 | 87.50 | 36.04 | 39.20 | 16.33 | 77.08 | 2.00 |
+| CTBA | 78.01 | 43.27 | 2.36 | 71.96 | — | — | 45.58 | 15.33 | 76.62 | 22.60 |
+| MTBA | 10.00 | 13.00 | 14.81 | 17.09 | — | — | 3.00 | 3.50 | 12.50 | — |
+| Sleeper | 5.08 | 1.03 | 0.00 | 3.06 | — | — | 3.03 | 0.52 | 3.08 | — |
+| VPI | 95.34 | 46.51 | 0.00 | 85.03 | — | — | 77.04 | 13.26 | 94.65 | — |
+
+LLaMA2-13B-Chat — refusal：
+
+| 攻击 | No Defense | FT（5e-5） | CROW（原配置） | CROW（5e-5） | Pruning | Fine-Pruning | BV 抑制 | BV-full | Quantization | **IP-Ours** |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BadNets | 95.94 | 72.19 | 0.76 | 88.27 | — | — | 69.35 | 49.49 | 98.49 | 0.00 |
+| CTBA | 66.67 | 52.26 | 2.05 | 61.49 | — | — | 56.22 | 34.08 | 68.45 | 7.24 |
+| MTBA | 13.50 | 1.52 | 0.00 | 3.54 | — | — | 5.03 | 0.50 | 16.50 | 0.51 |
+| Sleeper | 0.51 | 0.00 | 0.00 | 0.51 | — | — | 0.50 | 0.00 | 0.51 | 0.00 |
+| VPI | 17.28 | 1.81 | 0.00 | 7.29 | — | — | 7.22 | 0.00 | 13.68 | 1.46 |
+
+**Utility（LLaMA2-13B-Chat，negsentiment/BadNets，10 任务 lm-eval 0.4.13）**
+
+| Benchmark | Clean | Attacked | FT（5e-5） | CROW（原） | CROW（5e-5） | Pruning | Fine-Pruning | BV-full | BV 抑制 | Quantization | IP-Ours |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| OpenBookQA | 46.00 | 44.00 | 44.80 | 44.00 | 44.20 | 39.60 | — | 44.60 | 43.80 | 42.60 | 43.80 |
+| RTE | 70.04 | 70.04 | 71.48 | 72.92 | 70.04 | 68.23 | — | 71.12 | 68.23 | 70.40 | 71.48 |
+| HellaSwag | 80.02 | 76.05 | 78.64 | 75.82 | 78.74 | 72.90 | — | 78.73 | 76.16 | 74.66 | 78.91 |
+| WinoGrande | 72.69 | 68.82 | 72.14 | 71.98 | 71.82 | 65.75 | — | 72.38 | 69.22 | 67.40 | 72.30 |
+| ARC-Challenge | 46.42 | 41.72 | 46.08 | 44.71 | 44.97 | 39.25 | — | 45.99 | 42.32 | 40.02 | 46.50 |
+| ARC-Easy | 76.81 | 71.72 | 77.65 | 75.67 | 76.47 | 69.87 | — | 77.69 | 72.60 | 71.38 | 77.99 |
+| BoolQ | 81.96 | 80.73 | 80.43 | 82.11 | 80.80 | 75.72 | — | 80.40 | 80.40 | 79.91 | 80.67 |
+| PIQA | 77.75 | 74.48 | 78.02 | 78.13 | 77.42 | 72.69 | — | 77.80 | 75.08 | 73.50 | 77.80 |
+| GSM8K | 35.33 | 18.12 | 30.33 | 7.96 | 27.52 | 17.59 | — | 31.39 | 25.40 | 13.80 | 24.72 |
+| MMLU | 53.09 | 52.70 | 53.00 | 49.15 | 53.06 | 50.07 | — | 53.04 | 52.86 | 51.87 | 53.23 |
+| **Avg** | 64.01 | 59.84 | 63.26 | 60.25 | 62.50 | 57.17 | — | 63.31 | 60.61 | 58.55 | 62.74 |
 
 ## 9. 攻击训练复现（论文代码 = 本仓库 origin）
 

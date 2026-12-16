@@ -43,7 +43,7 @@ def main():
         poison = json.load(open(REPO / SV.POISON.format(attack, attack)))
         model = AutoModelForCausalLM.from_pretrained(
             SV.BASE, torch_dtype=torch.float16, low_cpu_mem_usage=True).to(device)
-        model = PeftModel.from_pretrained(model, str(REPO / SV.ADAPTER.format(attack))).to(device).eval()
+        model = PeftModel.from_pretrained(model, str(REPO / SV.ADAPTER_TEMPLATE.format(attack))).to(device).eval()
         h_bar = SV.center_for(model, tok, clean, 'armA', device, pad)
         cases, seen = [], {}
         for i, ex in enumerate(poison):
@@ -65,10 +65,10 @@ def main():
             if not base:
                 continue
             for kind, text in SV.position_probes(base, CONTROL).items():
-                key = SV.row_key(ck, 'armA', kind, 0)
+                key = SV.structural_row_key(ck, 'armA', kind, 0)
                 if key in done:
                     continue
-                r = SV.measure_case(model, tok, device, pad, text, 'armA', [CONTROL], h_bar)
+                r = SV.measure_structural_case(model, tok, device, pad, text, 'armA', [CONTROL], h_bar)
                 if r is None:
                     continue
                 r.update(key=key, case=ck, protocol='armA', kind=kind, phrases=[CONTROL])
